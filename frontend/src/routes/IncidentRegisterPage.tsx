@@ -1,9 +1,19 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@apollo/client/react";
-import { AlertIcon, BackIcon, ClockIcon, InboxIcon, PlusIcon, ShieldIcon } from "../components/incident/icons";
+import {
+  AlertIcon,
+  BackIcon,
+  ClockIcon,
+  EditIcon,
+  InboxIcon,
+  PaperclipIcon,
+  PlusIcon,
+  ShieldIcon,
+} from "../components/incident/icons";
 import { KpiCard, KpiCardSkeleton } from "../components/incident/KpiCard";
 import { DELETE_INCIDENT, GET_INCIDENT_ACCESS, GET_INCIDENTS } from "../graphql/operations/incidents";
 import { mn } from "../i18n/mn";
+import { formatDateTime } from "../lib/formatDateTime";
 import {
   EMPTY_INCIDENT_FILTERS,
   filterIncidents,
@@ -36,8 +46,57 @@ function sameFilters(a: IncidentFilterValues, b: IncidentFilterValues): boolean 
   return a.search === b.search && a.severity === b.severity && a.status === b.status && a.sla === b.sla;
 }
 
+function DraftRow({
+  draft,
+  onContinue,
+  onDelete,
+}: {
+  draft: Incident;
+  onContinue: (draft: Incident) => void;
+  onDelete: (draft: Incident) => void;
+}) {
+  const title = draft.incidentType.trim() || draft.systemLocation.trim() || mn.incidentDraftUntitled;
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium text-text">{title}</p>
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-muted">
+          <span>
+            {mn.incidentDraftSavedAt}: {formatDateTime(draft.updatedAt)}
+          </span>
+          {draft.attachments.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <PaperclipIcon size={12} />
+              {draft.attachments.length}
+            </span>
+          )}
+        </p>
+      </div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => onContinue(draft)}
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary-light focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <EditIcon size={13} />
+          {mn.incidentDraftContinue}
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete(draft)}
+          className="rounded-md px-2 py-1 text-xs text-danger hover:bg-danger-light focus:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+        >
+          {mn.delete}
+        </button>
+      </div>
+    </li>
+  );
+}
+
 export function IncidentRegisterPage() {
-  const [createFormOpen, setCreateFormOpen] = useState(false);
+  // null: list view · "new": blank form · an incident: editing that record (draft or registered)
+  const [formTarget, setFormTarget] = useState<"new" | Incident | null>(null);
+  const createFormOpen = formTarget !== null;
   const [draftFilters, setDraftFilters] = useState<IncidentFilterValues>(EMPTY_INCIDENT_FILTERS);
   const [appliedFilters, setAppliedFilters] = useState<IncidentFilterValues>(EMPTY_INCIDENT_FILTERS);
 
@@ -49,7 +108,9 @@ export function IncidentRegisterPage() {
   const loading = accessLoading || incidentsLoading;
   const [deleteIncident] = useMutation(DELETE_INCIDENT);
 
-  const allItems = useMemo(() => data?.incidents.items ?? [], [data]);
+  // Drafts (only ever the current user's own) live in their own section and stay out of KPIs/filters.
+  const drafts = useMemo(() => (data?.incidents.items ?? []).filter((i) => i.isDraft), [data]);
+  const allItems = useMemo(() => (data?.incidents.items ?? []).filter((i) => !i.isDraft), [data]);
   const filteredItems = useMemo(() => filterIncidents(allItems, appliedFilters), [allItems, appliedFilters]);
 
   const counts = useMemo(
@@ -63,7 +124,7 @@ export function IncidentRegisterPage() {
   );
 
   async function handleDelete(incident: Incident) {
-    if (!window.confirm(mn.incidentDeleteConfirm)) return;
+    if (!window.confirm(incident.isDraft ? mn.incidentDraftDeleteConfirm : mn.incidentDeleteConfirm)) return;
     await deleteIncident({ variables: { id: incident.id } });
     await refetch();
   }
@@ -121,7 +182,7 @@ export function IncidentRegisterPage() {
         {data && !createFormOpen && canManage && (
           <button
             type="button"
-            onClick={() => setCreateFormOpen(true)}
+            onClick={() => setFormTarget("new")}
             className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-primary px-4 text-sm font-medium text-white shadow-sm hover:bg-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
           >
             <PlusIcon size={16} />
@@ -183,19 +244,46 @@ export function IncidentRegisterPage() {
 
       {data && (
         <>
-          {createFormOpen && canManage && (
+          {formTarget !== null && canManage && (
             <IncidentForm
-              incident={null}
+              key={formTarget === "new" ? "new" : formTarget.id}
+              incident={formTarget === "new" ? null : formTarget}
               onSaved={() => {
-                setCreateFormOpen(false);
+                setFormTarget(null);
                 void refetch();
               }}
-              onCancel={() => setCreateFormOpen(false)}
+              onCancel={() => {
+                setFormTarget(null);
+                // The form may have already saved a record or removed files before being cancelled.
+                void refetch();
+              }}
             />
           )}
 
           {!createFormOpen && (
             <>
+              {drafts.length > 0 && (
+                <section
+                  aria-labelledby="incident-drafts-title"
+                  className="mb-4 rounded-xl border border-dashed border-amber-300 bg-warning-light/60 shadow-sm"
+                >
+                  <h2
+                    id="incident-drafts-title"
+                    className="flex items-center gap-2 border-b border-amber-200 px-4 py-2.5 text-sm font-semibold text-text"
+                  >
+                    {mn.incidentDraftsTitle}
+                    <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-medium text-warning">
+                      {drafts.length}
+                    </span>
+                  </h2>
+                  <ul className="divide-y divide-amber-200">
+                    {drafts.map((d) => (
+                      <DraftRow key={d.id} draft={d} onContinue={setFormTarget} onDelete={handleDelete} />
+                    ))}
+                  </ul>
+                </section>
+              )}
+
               <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                 {kpis.map((k) => (
                   <KpiCard
@@ -249,6 +337,7 @@ export function IncidentRegisterPage() {
                       key={incident.id}
                       incident={incident}
                       onDelete={handleDelete}
+                      onEdit={setFormTarget}
                       onChanged={() => void refetch()}
                       canManage={canManage}
                     />

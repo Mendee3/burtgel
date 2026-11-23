@@ -8,7 +8,9 @@ from burtgel_api.graphql.require_login import require_incident_manage
 from burtgel_api.graphql.types import MutationResult
 from burtgel_api.graphql.types.incident import IncidentInput, IncidentResult
 from burtgel_api.graphql.types.asset import ValidationError
+from burtgel_api.auth.incident_access import can_edit_incident, can_see_incident
 from burtgel_api.services.incident_service import (
+    FIELD_LABELS,
     STATUS_CLOSED,
     SEVERITY_OPTIONS,
     compute_incident_status,
@@ -31,49 +33,78 @@ def _actor_name(user) -> str:
 @strawberry.type
 class IncidentMutation:
     @strawberry.mutation
-    def create_incident(self, info: Info, input: IncidentInput) -> IncidentResult:
+    def create_incident(self, info: Info, input: IncidentInput, as_draft: bool = False) -> IncidentResult:
         user = require_incident_manage(info)
         _require_csrf(info)
         db = info.context.db
 
-        form = strawberry.asdict(input)
-        values, error = validate_incident_form(form)
+        values, error = validate_incident_form(strawberry.asdict(input), draft=as_draft)
         if error:
             return ValidationError(message=error)
 
         timestamp = now_utc().isoformat()
-        incident = Incident(incident_id=generate_incident_id(db), created_at=timestamp, updated_at=timestamp, **values)
+        incident = Incident(
+            incident_id="" if as_draft else generate_incident_id(db),
+            created_at=timestamp, updated_at=timestamp,
+            is_draft=1 if as_draft else 0, created_by_user_id=user.id, **values,
+        )
         db.add(incident)
         db.flush()
-        record_audit(
-            db, user.id, "create", "attachment_incident", entity_id=incident.id,
-            details=f"{incident.incident_id} зөрчил бүртгэгдлээ.",
-        )
+        if as_draft:
+            record_audit(db, user.id, "draft", "attachment_incident", entity_id=incident.id, details="Зөрчлийн ноорог хадгалагдлаа.")
+        else:
+            record_audit(
+                db, user.id, "create", "attachment_incident", entity_id=incident.id,
+                details=f"{incident.incident_id} зөрчил бүртгэгдлээ.",
+            )
         db.commit()
         return to_incident_type(incident)
 
     @strawberry.mutation
-    def update_incident(self, info: Info, id: strawberry.ID, input: IncidentInput) -> IncidentResult:
+    def update_incident(
+        self, info: Info, id: strawberry.ID, input: IncidentInput, submit: bool = False
+    ) -> IncidentResult:
+        """Edit own record. For a draft, `submit` registers it (Incident ID assigned, SLA clock starts now);
+        without it the draft stays a draft. Severity of a registered incident only changes via
+        changeIncidentSeverity, which records the reason."""
         user = require_incident_manage(info)
         _require_csrf(info)
         db = info.context.db
 
         incident = db.get(Incident, int(id))
-        if incident is None:
+        if incident is None or not can_see_incident(db, user, incident):
             return ValidationError(message="Зөрчил олдсонгүй.")
+        if not can_edit_incident(db, user, incident):
+            return ValidationError(message="Зөвхөн өөрийн бүртгэсэн зөрчлийг засах боломжтой.")
 
-        form = strawberry.asdict(input)
-        values, error = validate_incident_form(form)
+        was_draft = bool(incident.is_draft)
+        stays_draft = was_draft and not submit
+        values, error = validate_incident_form(strawberry.asdict(input), draft=stays_draft)
         if error:
             return ValidationError(message=error)
+        if not was_draft and values["severity"] != incident.severity:
+            return ValidationError(message="Ноцлолын зэргийг «Зэрэг өөрчлөх» товчоор шалтгаантай өөрчилнө үү.")
 
+        changed = [FIELD_LABELS[f] for f, v in values.items() if getattr(incident, f) != v]
         for field, value in values.items():
             setattr(incident, field, value)
-        incident.updated_at = now_utc().isoformat()
-        record_audit(
-            db, user.id, "update", "attachment_incident", entity_id=incident.id,
-            details=f"{incident.incident_id} зөрчил шинэчлэгдлээ.",
-        )
+        timestamp = now_utc().isoformat()
+        incident.updated_at = timestamp
+
+        if was_draft and submit:
+            incident.is_draft = 0
+            incident.incident_id = generate_incident_id(db)
+            incident.created_at = timestamp  # registration time: the SLA deadline counts from here
+            record_audit(
+                db, user.id, "create", "attachment_incident", entity_id=incident.id,
+                details=f"{incident.incident_id} зөрчил ноорогоос бүртгэгдлээ.",
+            )
+        elif changed:
+            label = "Ноорог" if was_draft else incident.incident_id
+            record_audit(
+                db, user.id, "update", "attachment_incident", entity_id=incident.id,
+                details=f"{label} шинэчлэгдлээ: {', '.join(changed)}.",
+            )
         db.commit()
         return to_incident_type(incident)
 
@@ -84,12 +115,12 @@ class IncidentMutation:
         db = info.context.db
 
         incident = db.get(Incident, int(id))
-        if incident is None:
+        if incident is None or not can_see_incident(db, user, incident):
             return MutationResult(success=False, message="Зөрчил олдсонгүй.")
 
-        incident_id = incident.incident_id
+        label = "Ноорог" if incident.is_draft else incident.incident_id
         db.delete(incident)
-        record_audit(db, user.id, "delete", "attachment_incident", entity_id=id, details=f"{incident_id} зөрчил устгагдлаа.")
+        record_audit(db, user.id, "delete", "attachment_incident", entity_id=id, details=f"{label} зөрчил устгагдлаа.")
         db.commit()
         return MutationResult(success=True, message="Зөрчил устгагдлаа.")
 
@@ -100,7 +131,7 @@ class IncidentMutation:
         db = info.context.db
 
         incident = db.get(Incident, int(incident_id))
-        if incident is None:
+        if incident is None or incident.is_draft:
             return ValidationError(message="Зөрчил олдсонгүй.")
 
         description = normalize_text(description)
@@ -137,7 +168,7 @@ class IncidentMutation:
         db = info.context.db
 
         incident = db.get(Incident, int(incident_id))
-        if incident is None:
+        if incident is None or incident.is_draft:
             return ValidationError(message="Зөрчил олдсонгүй.")
 
         new_severity = normalize_text(new_severity)

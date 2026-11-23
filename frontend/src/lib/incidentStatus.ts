@@ -2,6 +2,7 @@ export const STATUS_STYLE: Record<string, string> = {
   "Нээлттэй": "bg-primary-light text-primary border-primary-border",
   "Хариу арга хэмжээ авсан": "bg-emerald-50 text-emerald-700 border-emerald-200",
   "Хаагдсан": "bg-surface-alt text-text-secondary border-border",
+  "Ноорог": "bg-warning-light text-warning border-amber-200 border-dashed",
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -9,6 +10,9 @@ const ACTION_LABELS: Record<string, string> = {
   update: "Талбар шинэчилсэн",
   corrective_action: "Хариу арга хэмжээ нэмсэн",
   delete: "Устгасан",
+  draft: "Ноорог үүсгэсэн",
+  attachment_add: "Файл хавсаргасан",
+  attachment_delete: "Файл устгасан",
 };
 
 export function auditActionLabel(action: string): string {

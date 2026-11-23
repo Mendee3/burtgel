@@ -42,6 +42,16 @@ class IncidentAuditEntryType:
 
 
 @strawberry.type
+class IncidentAttachmentType:
+    id: strawberry.ID
+    original_name: str
+    size: int
+    uploaded_by_name: str
+    uploaded_at: str
+    url: str
+
+
+@strawberry.type
 class IncidentType:
     id: strawberry.ID
     incident_id: str
@@ -61,12 +71,42 @@ class IncidentType:
     description: str
     created_at: str
     updated_at: str
+    is_draft: bool
+    created_by_user_id: strawberry.Private[int | None] = None
+
+    @strawberry.field
+    def can_edit(self, info: Info) -> bool:
+        from burtgel_api.auth.incident_access import can_edit_incident
+
+        user = info.context.current_user
+        return bool(user) and can_edit_incident(info.context.db, user, self)
+
+    @strawberry.field
+    def attachments(self, info: Info) -> list[IncidentAttachmentType]:
+        from burtgel_api.db.models import IncidentAttachment
+
+        rows = (
+            info.context.db.query(IncidentAttachment)
+            .filter_by(incident_id=int(self.id), deleted_at="")
+            .order_by(IncidentAttachment.id.asc())
+            .all()
+        )
+        return [
+            IncidentAttachmentType(
+                id=strawberry.ID(str(r.id)), original_name=r.original_name, size=r.size,
+                uploaded_by_name=r.uploaded_by_name, uploaded_at=r.uploaded_at,
+                url=f"/incidents-api/incidents/{r.incident_id}/attachments/{r.id}",
+            )
+            for r in rows
+        ]
 
     @strawberry.field
     def status(self, info: Info) -> str:
         from burtgel_api.db.models import IncidentCorrectiveAction
-        from burtgel_api.services.incident_service import compute_incident_status
+        from burtgel_api.services.incident_service import STATUS_DRAFT, compute_incident_status
 
+        if self.is_draft:
+            return STATUS_DRAFT
         has_action = (
             info.context.db.query(IncidentCorrectiveAction).filter_by(incident_id=int(self.id)).count() > 0
         )

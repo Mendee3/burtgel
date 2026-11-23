@@ -66,4 +66,6 @@ def to_incident_type(incident: Incident) -> IncidentType:
         description=incident.description,
         created_at=incident.created_at,
         updated_at=incident.updated_at,
+        is_draft=bool(incident.is_draft),
+        created_by_user_id=incident.created_by_user_id,
     )

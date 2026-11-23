@@ -1,12 +1,10 @@
-import { useState } from "react";
+import { FileIcon, PaperclipIcon } from "../components/incident/icons";
 import { SeverityBadge } from "../components/SeverityBadge";
 import { mn } from "../i18n/mn";
 import { formatDateTime } from "../lib/formatDateTime";
+import { formatFileSize } from "../lib/incidentAttachments";
 import { auditActionLabel } from "../lib/incidentStatus";
 import type { Incident } from "./IncidentCard";
-import { IncidentForm } from "./IncidentForm";
-
-const SHOW_EDIT_FIELDS_BUTTON = false;
 
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (
@@ -30,9 +28,7 @@ type HistoryItem =
     }
   | { kind: "corrective_action"; key: string; description: string; actor: string; createdAt: string };
 
-export function IncidentDetailPanel({ incident, onChanged }: { incident: Incident; onChanged: () => void }) {
-  const [editingFields, setEditingFields] = useState(false);
-
+export function IncidentDetailPanel({ incident }: { incident: Incident }) {
   const combinedHistory: HistoryItem[] = [
     ...incident.auditTrail
       .filter((a) => a.action !== "severity_change" && a.action !== "corrective_action" && a.action !== "create")
@@ -61,21 +57,6 @@ export function IncidentDetailPanel({ incident, onChanged }: { incident: Inciden
     })),
   ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-  if (editingFields) {
-    return (
-      <div className="mt-4 pt-4 border-t border-border">
-        <IncidentForm
-          incident={incident}
-          onSaved={() => {
-            setEditingFields(false);
-            onChanged();
-          }}
-          onCancel={() => setEditingFields(false)}
-        />
-      </div>
-    );
-  }
-
   return (
     <div className="mt-4 pt-4 border-t border-border space-y-5">
       {/* Original field details */}
@@ -94,14 +75,30 @@ export function IncidentDetailPanel({ incident, onChanged }: { incident: Inciden
           <DetailRow label={mn.incidentRootCause} value={incident.rootCause} />
         </div>
       </dl>
-      {SHOW_EDIT_FIELDS_BUTTON && (
-        <button
-          onClick={() => setEditingFields(true)}
-          className="rounded border border-border px-3 py-1.5 text-sm font-medium text-text hover:bg-surface-alt"
-        >
-          {mn.incidentEditFields}
-        </button>
-      )}
+      {/* Attachments */}
+      <section>
+        <h4 className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-text">
+          <PaperclipIcon size={14} />
+          {mn.incidentAttachments}
+        </h4>
+        {incident.attachments.length === 0 ? (
+          <p className="text-xs text-muted">{mn.incidentAttachmentsNone}</p>
+        ) : (
+          <ul className="divide-y divide-border rounded-md border border-border">
+            {incident.attachments.map((a) => (
+              <li key={a.id} className="flex items-center gap-2 px-3 py-2 text-sm">
+                <FileIcon size={15} className="text-muted" />
+                <a href={a.url} className="min-w-0 flex-1 truncate text-primary hover:underline" title={a.originalName}>
+                  {a.originalName}
+                </a>
+                <span className="hidden shrink-0 text-xs text-muted sm:inline">
+                  {formatFileSize(a.size)} · {a.uploadedByName}, {formatDateTime(a.uploadedAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {/* Combined history: registration, field updates, severity changes, corrective actions */}
       <section>

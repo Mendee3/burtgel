@@ -46,3 +46,22 @@ def incident_access(db: DbSession, user: User | None) -> tuple[bool, bool]:
     roles = effective_vuln_roles(db, user)
     can_manage = bool(roles & INCIDENT_MANAGE_ROLES)
     return can_manage or bool(roles & INCIDENT_VIEW_ROLES), can_manage
+
+
+def can_see_incident(db: DbSession, user: User | None, incident) -> bool:
+    """Registered incidents: anyone with view access. Drafts: only the person who created them."""
+    if not incident_access(db, user)[0]:
+        return False
+    if incident.is_draft:
+        return incident.created_by_user_id == user.id
+    return True
+
+
+def can_edit_incident(db: DbSession, user: User | None, incident) -> bool:
+    """Edit fields / attachments: the record's creator (while they still hold manage rights).
+    A Superadmin may also edit registered records (e.g. legacy rows with no known creator), never someone's draft."""
+    if not incident_access(db, user)[1]:
+        return False
+    if incident.created_by_user_id == user.id:
+        return True
+    return is_superadmin(user) and not incident.is_draft

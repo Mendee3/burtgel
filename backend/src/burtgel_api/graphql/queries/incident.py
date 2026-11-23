@@ -24,9 +24,10 @@ class IncidentQuery:
 
     @strawberry.field
     def incidents(self, info: Info, search: str | None = None) -> IncidentConnection:
-        require_incident_view(info)
+        user = require_incident_view(info)
         db = info.context.db
-        query = db.query(Incident)
+        # Drafts are private to their creator.
+        query = db.query(Incident).filter((Incident.is_draft == 0) | (Incident.created_by_user_id == user.id))
         if search:
             like = f"%{search}%"
             query = query.filter(Incident.incident_id.ilike(like) | Incident.system_location.ilike(like))

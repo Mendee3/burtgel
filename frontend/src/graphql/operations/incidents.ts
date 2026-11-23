@@ -19,6 +19,9 @@ export const INCIDENT_FIELDS_FRAGMENT = gql`
     rootCause
     description
     createdAt
+    updatedAt
+    isDraft
+    canEdit
     status
     originalSeverity
     registeredByName
@@ -41,6 +44,14 @@ export const INCIDENT_FIELDS_FRAGMENT = gql`
       reason
       changedByName
       createdAt
+    }
+    attachments {
+      id
+      originalName
+      size
+      uploadedByName
+      uploadedAt
+      url
     }
     auditTrail {
       id
@@ -75,8 +86,8 @@ export const GET_INCIDENTS = gql`
 
 export const CREATE_INCIDENT = gql`
   ${INCIDENT_FIELDS_FRAGMENT}
-  mutation CreateIncident($input: IncidentInput!) {
-    createIncident(input: $input) {
+  mutation CreateIncident($input: IncidentInput!, $asDraft: Boolean! = false) {
+    createIncident(input: $input, asDraft: $asDraft) {
       __typename
       ... on IncidentType {
         ...IncidentFields
@@ -90,8 +101,8 @@ export const CREATE_INCIDENT = gql`
 
 export const UPDATE_INCIDENT = gql`
   ${INCIDENT_FIELDS_FRAGMENT}
-  mutation UpdateIncident($id: ID!, $input: IncidentInput!) {
-    updateIncident(id: $id, input: $input) {
+  mutation UpdateIncident($id: ID!, $input: IncidentInput!, $submit: Boolean! = false) {
+    updateIncident(id: $id, input: $input, submit: $submit) {
       __typename
       ... on IncidentType {
         ...IncidentFields

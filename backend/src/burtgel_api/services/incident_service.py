@@ -1,4 +1,5 @@
 import datetime as dt
+import re
 
 from sqlalchemy.orm import Session as DbSession
 
@@ -33,16 +34,20 @@ def normalize_text(value) -> str:
 
 
 def generate_incident_id(db: DbSession) -> str:
+    """Next INC-YYYY-NNN: one past the highest number used this year. Counting rows instead would
+    reuse a number after a deletion, and would skip numbers because drafts have no ID yet."""
     year = now_utc().year
-    count = (
-        db.query(Incident)
-        .filter(Incident.created_at.like(f"{year}-%"))
-        .count()
-    )
-    return f"INC-{year}-{(count + 1):03d}"
+    pattern = re.compile(rf"^[A-Z]+-{year}-(\d+)$")
+    used = [
+        int(m.group(1))
+        for (incident_id,) in db.query(Incident.incident_id).filter(Incident.incident_id.like(f"%-{year}-%"))
+        if (m := pattern.match(incident_id or ""))
+    ]
+    return f"INC-{year}-{(max(used, default=0) + 1):03d}"
 
 
-def validate_incident_form(form: dict[str, str]) -> tuple[dict[str, str] | None, str]:
+def validate_incident_form(form: dict[str, str], draft: bool = False) -> tuple[dict[str, str] | None, str]:
+    """Drafts may leave required fields empty; option values are always checked."""
     values: dict[str, str] = {}
     for field, label, required in INCIDENT_FIELDS:
         value = normalize_text(form.get(field))
@@ -50,10 +55,21 @@ def validate_incident_form(form: dict[str, str]) -> tuple[dict[str, str] | None,
             return None, f"{label} талбарын утга буруу байна."
         if field == "sla_violated" and value and value not in SLA_OPTIONS:
             return None, f"{label} талбарын утга буруу байна."
-        if required and not value:
+        if required and not value and not draft:
             return None, f"{label} талбарыг бөглөнө үү."
         values[field] = value
     return values, ""
+
+
+FIELD_LABELS = {field: label for field, label, _ in INCIDENT_FIELDS}
+
+# Attachments («Хавсралт»): supporting evidence added while registering or editing an incident.
+ATTACHMENT_SUFFIXES = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".txt", ".log", ".json", ".xml",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".zip", ".7z", ".eml", ".msg", ".pcap", ".pcapng", ".md",
+}
+ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+ATTACHMENT_MAX_PER_UPLOAD = 10
 
 
 # Upper bound of each severity's response/resolution window (hours), used as the hard deadline.
@@ -68,6 +84,7 @@ DEFAULT_DEADLINE_HOURS = 72
 STATUS_OPEN = "Нээлттэй"
 STATUS_ACTION_TAKEN = "Хариу арга хэмжээ авсан"
 STATUS_CLOSED = "Хаагдсан"
+STATUS_DRAFT = "Ноорог"
 
 
 def _parse_dt(value: str) -> dt.datetime:

@@ -4882,7 +4882,7 @@ def attachment_register_export_matrix(conn, register):
         for fn, label, _, ft in register["fields"]
     ]
     headers = ["№"] + [label for _, label, _ in export_fields]
-    rows = conn.execute(f"SELECT * FROM {register['table']} ORDER BY id ASC").fetchall()
+    rows = conn.execute(f"SELECT * FROM {register['table']}{_register_rows_sql(register)} ORDER BY id ASC").fetchall()
     matrix = [headers]
     for row in rows:
         cells = [str(row["id"])]
@@ -5872,6 +5872,15 @@ def incident_access(conn, user):
         roles = set()
     can_manage = bool(roles & INCIDENT_MANAGE_ROLES)
     return can_manage or bool(roles & INCIDENT_VIEW_ROLES), can_manage
+
+
+def incident_can_edit(user, entry, conn=None):
+    """Edit an incident's fields: its creator (with manage rights), or a Superadmin.
+    Mirrors backend auth/incident_access.can_edit_incident. The route already checked manage rights
+    for write requests; pass conn to check them here too (detail page)."""
+    if conn is not None and not incident_access(conn, user)[1]:
+        return False
+    return is_superadmin(user) or entry["created_by_user_id"] == user["id"]
 
 
 def vuln_has_role(user, role):
@@ -8897,12 +8906,19 @@ def resolve_computed_field(field_name, entry):
 
 
 def generate_incident_id(conn, register):
+    """One past the highest INC-YYYY-NNN used this year (drafts have no ID; deletions must not reuse one).
+    Mirrors backend services/incident_service.generate_incident_id."""
     year = now_utc().year
-    count = conn.execute(
-        f"SELECT COUNT(*) AS n FROM {register['table']} WHERE strftime('%Y', created_at) = ?",
-        (str(year),),
-    ).fetchone()["n"]
-    return f"INC-{year}-{(count + 1):03d}"
+    pattern = re.compile(rf"^[A-Z]+-{year}-(\d+)$")
+    used = [int(m.group(1)) for r in conn.execute(
+                f"SELECT incident_id FROM {register['table']} WHERE incident_id LIKE ?", (f"%-{year}-%",))
+            if (m := pattern.match(r["incident_id"] or ""))]
+    return f"INC-{year}-{(max(used, default=0) + 1):03d}"
+
+
+def _register_rows_sql(register):
+    """Incident drafts (made in /incidents) are private to their creator and never listed here."""
+    return " WHERE is_draft = 0" if register["slug"] == INCIDENT_REGISTER_SLUG else ""
 
 
 def render_attachment_form(action, register, values, error="", submit_label="Хадгалах", notice=""):
@@ -9045,20 +9061,23 @@ def validate_attachment_form(form, register):
 
 
 def get_attachment_entry(conn, register, entry_id):
-    return conn.execute(f"SELECT * FROM {register['table']} WHERE id = ?", (entry_id,)).fetchone()
+    extra = " AND is_draft = 0" if register["slug"] == INCIDENT_REGISTER_SLUG else ""
+    return conn.execute(f"SELECT * FROM {register['table']} WHERE id = ?{extra}", (entry_id,)).fetchone()
 
 
 def attachment_register_list_page(conn, user, register, notice=""):
     columns = register["list_fields"]
     can_edit = register["slug"] != INCIDENT_REGISTER_SLUG or incident_access(conn, user)[1]
-    rows = conn.execute(f"SELECT * FROM {register['table']} ORDER BY id DESC").fetchall()
+    rows = conn.execute(f"SELECT * FROM {register['table']}{_register_rows_sql(register)} ORDER BY id DESC").fetchall()
     body_rows = []
     for row in rows:
         cells = [f"<td>{row['id']}</td>"]
         for field_name, _ in columns:
             cells.append(f"<td>{format_multiline(row[field_name])}</td>")
+        own_edit = register["slug"] != INCIDENT_REGISTER_SLUG or incident_can_edit(user, row)
         edit_html = (
-            f'<a class="button-link ghost small" href="/admin-docs/registers/{html.escape(register["slug"])}/{row["id"]}/edit">Засах</a>'
+            (f'<a class="button-link ghost small" href="/admin-docs/registers/{html.escape(register["slug"])}/{row["id"]}/edit">Засах</a>'
+             if own_edit else "") +
             f'<form method="post" action="/admin-docs/registers/{html.escape(register["slug"])}/{row["id"]}/delete" class="inline-form"'
             ' onsubmit="return confirm(\'Устгахдаа итгэлтэй байна уу?\')">'
             '<button type="submit" class="link-button danger">Устгах</button></form>'
@@ -10002,10 +10021,14 @@ def app(environ, start_response):
             timestamp = now_utc().isoformat()
             storable = [(fn, ft) for fn, _, _, ft in register["fields"] if ft != "computed"]
             columns = [fn for fn, _ in storable] + ["created_at", "updated_at"]
+            params = [values[fn] for fn, _ in storable] + [timestamp, timestamp]
+            if register["slug"] == INCIDENT_REGISTER_SLUG:
+                columns.append("created_by_user_id")
+                params.append(user["id"])
             placeholders = ", ".join(["?"] * len(columns))
             conn.execute(
                 f"INSERT INTO {register['table']} ({', '.join(columns)}) VALUES ({placeholders})",
-                [values[fn] for fn, _ in storable] + [timestamp, timestamp],
+                params,
             )
             entry_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
             record_audit(conn, user["id"], "create", register["entity_type"], entity_id=entry_id, details=f"{register['title']} бүртгэлд мөр нэмлээ.")
@@ -10019,7 +10042,7 @@ def app(environ, start_response):
                 conn.close()
                 return not_found(start_response)
             page = attachment_register_detail_page(user, register, entry, qs_value(query, "notice"),
-                                                   can_edit=register["slug"] != INCIDENT_REGISTER_SLUG or incident_access(conn, user)[1])
+                                                   can_edit=register["slug"] != INCIDENT_REGISTER_SLUG or incident_can_edit(user, entry, conn))
             conn.close()
             return response(start_response, "200 OK", page)
 
@@ -10028,6 +10051,9 @@ def app(environ, start_response):
             if not entry:
                 conn.close()
                 return not_found(start_response)
+            if register["slug"] == INCIDENT_REGISTER_SLUG and not incident_can_edit(user, entry):
+                conn.close()
+                return forbidden(start_response)
             if method == "GET":
                 page = render_page(register["title"], user, render_attachment_form(path, register, entry, submit_label="Өөрчлөлт хадгалах"))
                 conn.close()

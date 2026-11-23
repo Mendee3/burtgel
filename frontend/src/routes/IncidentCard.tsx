@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { mn } from "../i18n/mn";
-import { CalendarIcon, ChevronIcon, ServerIcon, UserIcon } from "../components/incident/icons";
+import { CalendarIcon, ChevronIcon, EditIcon, PaperclipIcon, ServerIcon, UserIcon } from "../components/incident/icons";
 import { SlaIndicator } from "../components/incident/SlaIndicator";
 import { StatusBadge } from "../components/incident/StatusBadge";
 import { formatDateTime } from "../lib/formatDateTime";
+import type { IncidentAttachment } from "../lib/incidentAttachments";
 import { IncidentDetailPanel } from "./IncidentDetailPanel";
 import { RespondControl } from "./RespondControl";
 import { SeverityEditor } from "./SeverityEditor";
@@ -57,12 +58,16 @@ export type Incident = {
   rootCause: string;
   description: string;
   createdAt: string;
+  updatedAt: string;
+  isDraft: boolean;
+  canEdit: boolean;
   status: string;
   originalSeverity: string;
   registeredByName: string | null;
   deadline: IncidentDeadline;
   correctiveActions: IncidentCorrectiveAction[];
   severityHistory: IncidentSeverityChange[];
+  attachments: IncidentAttachment[];
   auditTrail: IncidentAuditEntry[];
 };
 
@@ -83,11 +88,13 @@ function MetaItem({ icon, label, value }: { icon: ReactNode; label: string; valu
 export function IncidentCard({
   incident,
   onDelete,
+  onEdit,
   onChanged,
   canManage = true,
 }: {
   incident: Incident;
   onDelete: (incident: Incident) => void;
+  onEdit: (incident: Incident) => void;
   onChanged: () => void;
   canManage?: boolean;
 }) {
@@ -156,13 +163,18 @@ export function IncidentCard({
               label={mn.incidentRegisteredBy}
               value={incident.registeredByName ?? ""}
             />
+            <MetaItem
+              icon={<PaperclipIcon size={14} />}
+              label={mn.incidentAttachments}
+              value={incident.attachments.length > 0 ? String(incident.attachments.length) : ""}
+            />
           </div>
         </div>
       </div>
 
       {expanded && (
         <div id={detailsId} className="px-4 pb-4 sm:px-5">
-          <IncidentDetailPanel incident={incident} onChanged={onChanged} />
+          <IncidentDetailPanel incident={incident} />
         </div>
       )}
 
@@ -187,6 +199,16 @@ export function IncidentCard({
             {expanded ? mn.incidentHideDetails : mn.incidentViewDetails}
             <ChevronIcon size={14} className={`transition-transform ${expanded ? "-rotate-90" : "rotate-90"}`} />
           </button>
+          {incident.canEdit && (
+            <button
+              type="button"
+              onClick={() => onEdit(incident)}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-text-secondary hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <EditIcon size={13} />
+              {mn.edit}
+            </button>
+          )}
           {canManage && (
             <button
               type="button"
