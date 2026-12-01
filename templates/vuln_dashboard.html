@@ -165,11 +165,6 @@ svg.ico { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColo
 .page-head { flex: 1 1 260px; min-width: 0; }
 .page-head h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.2px; }
 .page-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sample-tag {
-  display: inline-flex; align-items: center; gap: 6px;
-  border: 1px dashed #B8C1CE; color: var(--muted); border-radius: 6px;
-  font-size: 11px; font-weight: 600; padding: 1px 8px; letter-spacing: .02em;
-}
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; flex: 1 1 640px; }
 .search { position: relative; flex: 1 1 220px; min-width: 220px; max-width: 360px; }
 .search .ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); width: 18px; height: 18px; }
@@ -413,7 +408,7 @@ body.drawer-open { overflow: hidden; }
     <header class="topbar">
       <div class="page-head">
         <h1>Хяналтын самбар</h1>
-        <p><span>{{TODAY}}-ны байдлаар{{SCOPE_LABEL}}</span><span class="sample-tag" title="Үзүүлэлтийн карт болон диаграмууд одоогоор жишээ өгөгдөл. Хүснэгт бодит бүртгэлийг харуулна.">KPI, диаграм — жишээ өгөгдөл</span></p>
+        <p><span>{{TODAY}}-ны байдлаар{{SCOPE_LABEL}}</span></p>
       </div>
       <div class="toolbar">
         <label class="search" for="q">
@@ -421,34 +416,34 @@ body.drawer-open { overflow: hidden; }
           <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
           <input id="q" type="search" placeholder="Дугаар, CVE, хөрөнгөөр хайх" autocomplete="off" aria-controls="vuln-tbody">
         </label>
-        <div class="segmented" role="group" aria-label="Хугацааны шүүлтүүр">
-          <button type="button" aria-pressed="false">7 хоног</button>
-          <button type="button" aria-pressed="false">30 хоног</button>
-          <button type="button" aria-pressed="false">Улирал</button>
-          <button type="button" aria-pressed="true">6 сар</button>
+        <div class="segmented" role="group" aria-label="Шинээр бүртгэгдсэн ба хаагдсан диаграмын хугацаа">
+          <button type="button" aria-pressed="false" data-period="7d">7 хоног</button>
+          <button type="button" aria-pressed="false" data-period="30d">30 хоног</button>
+          <button type="button" aria-pressed="false" data-period="q">Улирал</button>
+          <button type="button" aria-pressed="true" data-period="6m">6 сар</button>
         </div>
-        <a class="btn-primary" href="/registry/vulnerabilities?new=1"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>Эмзэг байдал бүртгэх</a>
+        {{REGISTER_BUTTON}}
       </div>
     </header>
 
     <div class="flash ok" role="status">{{NOTICE}}</div>
     <div class="flash err" role="alert" id="flash-err">{{ERROR}}</div>
 
-    <section class="kpis" aria-label="Гол үзүүлэлтүүд (жишээ өгөгдөл)">
+    <section class="kpis" aria-label="Гол үзүүлэлтүүд">
       <article class="card kpi">
         <div class="kpi-label"><span class="dot crit" aria-hidden="true"></span>Нээлттэй Critical</div>
-        <div class="kpi-value">4</div>
-        <div class="kpi-sub t-red">2 нь хугацаа хэтэрсэн</div>
+        <div class="kpi-value" id="kpi-crit">0</div>
+        <div class="kpi-sub" id="kpi-crit-sub"></div>
       </article>
       <article class="card kpi">
         <div class="kpi-label"><span class="dot high" aria-hidden="true"></span>Нээлттэй High</div>
-        <div class="kpi-value">11</div>
-        <div class="kpi-sub t-red">3 нь хугацаа хэтэрсэн</div>
+        <div class="kpi-value" id="kpi-high">0</div>
+        <div class="kpi-sub" id="kpi-high-sub"></div>
       </article>
       <article class="card kpi">
         <div class="kpi-label">Хугацаа хэтэрсэн</div>
-        <div class="kpi-value t-crit">5</div>
-        <div class="kpi-sub">Critical 2 · High 3</div>
+        <div class="kpi-value" id="kpi-over">0</div>
+        <div class="kpi-sub" id="kpi-over-sub"></div>
       </article>
     </section>
 
@@ -482,7 +477,7 @@ body.drawer-open { overflow: hidden; }
       </div>
     </section>
 
-    <section class="charts" aria-label="Шинжилгээ (жишээ өгөгдөл)">
+    <section class="charts" aria-label="Шинжилгээ">
       <article class="card chart-card">
         <div class="chart-head"><h2>Нээлттэй эмзэг байдал — түвшингээр</h2></div>
         <div class="donut-wrap">
@@ -493,10 +488,10 @@ body.drawer-open { overflow: hidden; }
 
       <article class="card chart-card">
         <div class="chart-head">
-          <h2>Шинээр бүртгэгдсэн ба засагдсан</h2>
+          <h2>Шинээр бүртгэгдсэн ба хаагдсан <span class="panel-meta" id="line-period"></span></h2>
           <ul class="legend">
             <li><span class="line-key" aria-hidden="true"></span>Шинээр бүртгэгдсэн</li>
-            <li><span class="line-key dashed" aria-hidden="true"></span>Засагдсан</li>
+            <li><span class="line-key dashed" aria-hidden="true"></span>Хаагдсан</li>
           </ul>
         </div>
         <svg id="line" class="line-svg" viewBox="0 0 400 210" role="img" aria-labelledby="line-desc"><desc id="line-desc"></desc></svg>
@@ -547,13 +542,6 @@ body.drawer-open { overflow: hidden; }
   };
   var ROWS = {{VULN_ROWS_JSON}};
   ROWS.forEach(function (r) { if (!SEV[r.sev]) r.sev = ""; r.status = r.statusLabel || "Шинэ"; });
-  // ---- Sample data for KPIs and charts (Жишээ өгөгдөл) ----
-  var BY_SEV = [
-    { key: "critical", n: 4 }, { key: "high", n: 11 }, { key: "medium", n: 23 }, { key: "low", n: 9 }
-  ];
-  var MONTHS = ["6-р сар", "7-р сар", "8-р сар", "9-р сар", "10-р сар", "11-р сар"];
-  var NEW = [18, 22, 15, 27, 20, 12];
-  var FIXED = [14, 19, 17, 21, 24, 9];
 
   // ---- Helpers ----
   function esc(s) {
@@ -568,6 +556,7 @@ body.drawer-open { overflow: hidden; }
     return Math.round((d - TODAY) / 86400000);
   }
   function dueInfo(r) {
+    if (r.open === false) return { kind: "", text: "—", n: Infinity };  // closed / risk accepted: no deadline tracked
     var n = daysLeft(r.due);
     if (n === Infinity) return { kind: "", text: r.sev === "none" ? "Хугацаагүй" : "—", n: n };
     if (n < 0) return { kind: "overdue", text: (-n) + " хоног хэтэрсэн", n: n };
@@ -666,11 +655,14 @@ body.drawer-open { overflow: hidden; }
     openDrawer(tr.getAttribute("data-ref"), btn);
   });
 
-  // ---- Period filter (visual state only; data is sample) ----
+  // ---- Period filter (drives the new vs. closed trend chart) ----
+  var period = "6m";
   var seg = document.querySelectorAll(".segmented button");
   Array.prototype.forEach.call(seg, function (b) {
     b.addEventListener("click", function () {
       Array.prototype.forEach.call(seg, function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
+      period = b.getAttribute("data-period") || "6m";
+      drawLine();
     });
   });
 
@@ -692,7 +684,7 @@ body.drawer-open { overflow: hidden; }
     var dash = function (v) { return v ? v : "—"; };
     document.getElementById("d-cve").textContent = dash(r.cve);
     document.getElementById("d-sev").innerHTML = sevHtml(r.sev, r.cvss);
-    document.getElementById("d-due").textContent = r.due ? r.due + " · " + r.days + " хоног (" + r._due.text + ")" : r._due.text;
+    document.getElementById("d-due").textContent = r.due ? r.due + (r.days != null ? " · " + r.days + " хоног" : "") + (r.open !== false ? " (" + r._due.text + ")" : "") : r._due.text;
     var src = document.getElementById("d-source");
     src.textContent = dash(r.source);
     if (r.sourceUrl && /^https?:\/\//i.test(r.sourceUrl)) {
@@ -765,9 +757,34 @@ body.drawer-open { overflow: hidden; }
   }
   initSidebar(document.getElementById("shell"));
 
+  // ---- KPIs (open records only; overdue = past due date and still open) ----
+  var OPEN = ROWS.filter(function (r) { return r.open !== false; });
+  function isOver(r) { return r._due.kind === "overdue"; }
+  (function () {
+    function kpi(key, idv, ids) {
+      var list = OPEN.filter(function (r) { return r.sev === key; });
+      var over = list.filter(isOver).length;
+      document.getElementById(idv).textContent = list.length;
+      var sub = document.getElementById(ids);
+      sub.textContent = over ? over + " нь хугацаа хэтэрсэн" : (list.length ? "Хугацаа хэтэрсэн алга" : "Нээлттэй бүртгэл алга");
+      sub.className = "kpi-sub" + (over ? " t-red" : "");
+    }
+    kpi("critical", "kpi-crit", "kpi-crit-sub");
+    kpi("high", "kpi-high", "kpi-high-sub");
+    var over = OPEN.filter(isOver);
+    var v = document.getElementById("kpi-over");
+    v.textContent = over.length;
+    v.className = "kpi-value" + (over.length ? " t-crit" : "");
+    var c = over.filter(function (r) { return r.sev === "critical"; }).length;
+    var h = over.filter(function (r) { return r.sev === "high"; }).length;
+    var o = over.length - c - h;
+    document.getElementById("kpi-over-sub").textContent = over.length
+      ? "Critical " + c + " · High " + h + (o ? " · Бусад " + o : "") : "Бүх хугацаа хэвийн";
+  })();
+
   // ---- Charts ----
   var NS = "http://www.w3.org/2000/svg";
-  var COLORS = { critical: "#C62828", high: "#E8710A", medium: "#E5B700", low: "#98A2B3" };
+  var COLORS = { critical: "#C62828", high: "#E8710A", medium: "#E5B700", low: "#98A2B3", other: "#CBD2DC" };
   function el(tag, attrs, text) {
     var n = document.createElementNS(NS, tag);
     for (var k in attrs) n.setAttribute(k, attrs[k]);
@@ -775,17 +792,30 @@ body.drawer-open { overflow: hidden; }
     return n;
   }
 
-  // Donut
+  // Donut: open records by severity ("Бусад" = None / not yet rated)
   (function () {
+    var BY_SEV = [
+      { key: "critical", label: "Critical", cls: "crit" }, { key: "high", label: "High", cls: "high" },
+      { key: "medium", label: "Medium", cls: "med" }, { key: "low", label: "Low", cls: "low" },
+      { key: "other", label: "Бусад", cls: "low" }
+    ];
+    BY_SEV.forEach(function (s) {
+      s.n = OPEN.filter(function (r) {
+        return s.key === "other" ? (r.sev === "none" || r.sev === "") : r.sev === s.key;
+      }).length;
+    });
+    BY_SEV = BY_SEV.filter(function (s) { return s.n > 0 || s.key !== "other"; });
     var svg = document.getElementById("donut");
     var total = BY_SEV.reduce(function (s, x) { return s + x.n; }, 0);
     var r = 70, c = 2 * Math.PI * r, off = 0, gap = 2;
     svg.appendChild(el("circle", { cx: 90, cy: 90, r: r, fill: "none", stroke: "#EDF0F4", "stroke-width": 22 }));
     BY_SEV.forEach(function (s) {
+      if (!s.n) return;
       var len = c * s.n / total;
+      var g = s.n === total ? 0 : gap;
       svg.appendChild(el("circle", {
         cx: 90, cy: 90, r: r, fill: "none", stroke: COLORS[s.key], "stroke-width": 22,
-        "stroke-dasharray": Math.max(len - gap, 0) + " " + (c - Math.max(len - gap, 0)),
+        "stroke-dasharray": Math.max(len - g, 0) + " " + (c - Math.max(len - g, 0)),
         "stroke-dashoffset": -off, transform: "rotate(-90 90 90)"
       }));
       off += len;
@@ -795,14 +825,40 @@ body.drawer-open { overflow: hidden; }
     var desc = [];
     var legend = document.getElementById("donut-legend");
     legend.innerHTML = BY_SEV.map(function (s) {
-      var pct = Math.round(s.n / total * 100);
-      desc.push(SEV[s.key].label + " " + s.n + " (" + pct + "%)");
-      return '<li><span class="dot ' + SEV[s.key].cls + '" aria-hidden="true"></span><span>' + SEV[s.key].label +
-        '</span><span class="n">' + s.n + '</span><span class="p">' + pct + "%</span></li>";
+      var pct = total ? Math.round(s.n / total * 100) : 0;
+      desc.push(s.label + " " + s.n + " (" + pct + "%)");
+      return '<li><span class="dot ' + s.cls + '" aria-hidden="true"' + (s.key === "other" ? ' style="background:' + COLORS.other + '"' : "") +
+        '></span><span>' + s.label + '</span><span class="n">' + s.n + '</span><span class="p">' + pct + "%</span></li>";
     }).join("");
     document.getElementById("donut-desc").textContent =
-      "Бублик диаграм: нийт " + total + " нээлттэй эмзэг байдал — " + desc.join(", ") + ". Жишээ өгөгдөл.";
+      "Бублик диаграм: нийт " + total + " нээлттэй эмзэг байдал" + (total ? " — " + desc.join(", ") : "") + ".";
   })();
+
+  // Trend buckets for the selected period: daily (7d / 30d), weekly (quarter), monthly (6 months).
+  function isoDay(t) { return new Date(t).toISOString().slice(0, 10); }
+  function buckets() {
+    var DAY = 86400000, t0 = TODAY.getTime(), out = [], i;
+    if (period === "7d" || period === "30d") {
+      var n = period === "7d" ? 7 : 30;
+      for (i = n - 1; i >= 0; i--) {
+        var d = isoDay(t0 - i * DAY);
+        out.push({ from: d, to: d, label: d.slice(5).replace("-", "/") });
+      }
+    } else if (period === "q") {
+      for (i = 12; i >= 0; i--) {
+        var end = t0 - i * 7 * DAY;
+        out.push({ from: isoDay(end - 6 * DAY), to: isoDay(end), label: isoDay(end).slice(5).replace("-", "/") });
+      }
+    } else {
+      var y = TODAY.getUTCFullYear(), m = TODAY.getUTCMonth();
+      for (i = 5; i >= 0; i--) {
+        var first = Date.UTC(y, m - i, 1), last = Date.UTC(y, m - i + 1, 0);
+        out.push({ from: isoDay(first), to: isoDay(last), label: (new Date(first).getUTCMonth() + 1) + "-р сар" });
+      }
+    }
+    return out;
+  }
+  var PERIOD_LABEL = { "7d": "сүүлийн 7 хоног", "30d": "сүүлийн 30 хоног", q: "сүүлийн 13 долоо хоног", "6m": "сүүлийн 6 сар" };
 
   // Line (redrawn at the card's real pixel width so text never scales)
   function drawLine() {
@@ -810,35 +866,51 @@ body.drawer-open { overflow: hidden; }
     var keep = svg.querySelector("desc");
     while (svg.lastChild) svg.removeChild(svg.lastChild);
     svg.appendChild(keep);
+    var B_ = buckets();
+    var count = function (field) {
+      return B_.map(function (b) {
+        return ROWS.filter(function (r) { var v = r[field]; return v && v >= b.from && v <= b.to; }).length;
+      });
+    };
+    var NEW = count("created"), FIXED = count("closedOn");
+    var labels = B_.map(function (b) { return b.label; });
+    document.getElementById("line-period").textContent = "· " + PERIOD_LABEL[period];
     var W = Math.max(svg.clientWidth || 400, 260), H = 230, L = 30, R = 28, T = 10, B = 28;
     svg.setAttribute("viewBox", "0 0 " + W + " " + H);
-    var max = 30, step = 10;
-    var x = function (i) { return L + i * (W - L - R) / (MONTHS.length - 1); };
+    var peak = Math.max.apply(null, NEW.concat(FIXED, [1]));
+    var step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000].filter(function (s) { return peak / s <= 5; })[0] || Math.ceil(peak / 5);
+    var max = Math.ceil(peak / step) * step;
+    var x = function (i) { return L + i * (W - L - R) / Math.max(labels.length - 1, 1); };
     var y = function (v) { return T + (H - T - B) * (1 - v / max); };
     for (var v = 0; v <= max; v += step) {
       svg.appendChild(el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v === 0 ? "#CBD2DC" : "#EDF0F4", "stroke-width": 1 }));
       svg.appendChild(el("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end", "font-size": 12, fill: "#5B6676" }, v));
     }
-    MONTHS.forEach(function (m, i) {
+    // Thin out x labels so they never overlap (~56px per label).
+    var every = Math.max(1, Math.ceil(labels.length / Math.max(2, Math.floor((W - L - R) / 56))));
+    labels.forEach(function (m, i) {
+      if ((labels.length - 1 - i) % every) return;
       svg.appendChild(el("text", { x: x(i), y: H - 8, "text-anchor": "middle", "font-size": 12, fill: "#5B6676" }, m));
     });
-    function series(data, color, dashed) {
+    var dotR = labels.length > 14 ? 2.5 : 3.5;
+    function series(data, color, dashed, name) {
       var d = data.map(function (v, i) { return (i ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); }).join(" ");
       var attrs = { d: d, fill: "none", stroke: color, "stroke-width": 2.25, "stroke-linejoin": "round", "stroke-linecap": "round" };
       if (dashed) attrs["stroke-dasharray"] = "6 5";
       svg.appendChild(el("path", attrs));
       data.forEach(function (v, i) {
-        var dot = el("circle", { cx: x(i), cy: y(v), r: 3.5, fill: "#fff", stroke: color, "stroke-width": 2 });
-        dot.appendChild(el("title", {}, MONTHS[i] + ": " + v));
+        var dot = el("circle", { cx: x(i), cy: y(v), r: dotR, fill: "#fff", stroke: color, "stroke-width": 2 });
+        var b = B_[i];
+        dot.appendChild(el("title", {}, (b.from === b.to ? b.from : b.from + " – " + b.to) + " · " + name + ": " + v));
         svg.appendChild(dot);
       });
     }
-    series(FIXED, "#8A94A6", true);
-    series(NEW, "#0F1B2D", false);
+    series(FIXED, "#8A94A6", true, "Хаагдсан");
+    series(NEW, "#0F1B2D", false, "Шинээр бүртгэгдсэн");
     document.getElementById("line-desc").textContent =
-      "Шугаман диаграм, сүүлийн 6 сар. Шинээр бүртгэгдсэн: " +
-      MONTHS.map(function (m, i) { return m + " " + NEW[i]; }).join(", ") +
-      ". Засагдсан: " + MONTHS.map(function (m, i) { return m + " " + FIXED[i]; }).join(", ") + ". Жишээ өгөгдөл.";
+      "Шугаман диаграм, " + PERIOD_LABEL[period] + ". Шинээр бүртгэгдсэн: " +
+      labels.map(function (m, i) { return m + " " + NEW[i]; }).join(", ") +
+      ". Хаагдсан: " + labels.map(function (m, i) { return m + " " + FIXED[i]; }).join(", ") + ".";
   }
   drawLine();
   var lineTimer;

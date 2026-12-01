@@ -8837,6 +8837,10 @@ def list_vulnerabilities(conn, user):
             "days": r["remediation_days"], "due": r["due_date"],
             "status": r["status"] or "new", "statusLabel": VULN_STATUS_LABELS.get(r["status"] or "new", ""),
             "dept": r["department_name"] or "", "createdBy": r["created_by_name"] or "", "created": created,
+            "open": (r["status"] or "new") not in VULN_CLOSED_STATUSES,
+            # Date the record left the open pipeline (risk acceptance sets no closed_at, so fall back to updated_at).
+            "closedOn": ((r["closed_at"] or r["updated_at"] or "")[:10]
+                         if (r["status"] or "new") in VULN_CLOSED_STATUSES else ""),
         })
     return out
 
@@ -8900,7 +8904,7 @@ def _vulnreg_page(conn, user, template, active, boot):
 
 
 def vulnerability_dashboard_page(conn, user, notice="", error=""):
-    """VulnReg dashboard (standalone shell with its own sidebar). The table shows saved records; KPIs and charts are sample data."""
+    """VulnReg dashboard (standalone shell with its own sidebar). Table, KPIs and charts are all computed from saved records."""
     role = user_role(user)
     user = vuln_user(conn, user)
     name = (user["display_name"] or user["username"] or user["email"] or "").strip()
