@@ -336,8 +336,9 @@ table.vt { width: 100%; min-width: 1120px; border-collapse: separate; border-spa
       st.page = 1; load();
     } });
   }
-  if (B.canManage) { $("reg-open").hidden = false; $("reg-open").addEventListener("click", openRegister); }
-  if (B.canManage && openNewOnLoad) openRegister();
+  // «Эмзэг байдал бүртгэх»: InfoSec only (the server refuses everyone else as well).
+  if (B.canRegister) { $("reg-open").hidden = false; $("reg-open").addEventListener("click", openRegister); }
+  if (B.canRegister && openNewOnLoad) openRegister();
   if (!B.canManage && !B.isItHead) $("f-assignee-wrap").hidden = true;
 
   // ---- Table header ----
@@ -475,7 +476,7 @@ table.vt { width: 100%; min-width: 1120px; border-collapse: separate; border-spa
       '<td><span class="mono">' + esc(r.created) + "</span></td>" +
       "<td>" + due + "</td>" +
       "<td>" + (r.assignee ? '<span class="trunc sm" title="' + esc(r.assignee.name) + '">' + esc(r.assignee.name) + "</span>" : '<span class="nil">Томилоогүй</span>') + "</td>" +
-      '<td><button type="button" class="icon-btn plain row-act" data-menu="' + r.id + '" aria-label="' + esc(r.ref + " — үйлдэл") + '" aria-haspopup="menu"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg></button></td></tr>';
+      '<td><button type="button" class="icon-btn plain row-act" data-menu="' + r.id + '"' + (r.createdById === B.userId ? ' data-own="1"' : '') + (r.canEditAssessment ? ' data-eng="1"' : '') + ' aria-label="' + esc(r.ref + " — үйлдэл") + '" aria-haspopup="menu"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg></button></td></tr>';
   }
   function cardHtml(r) {
     return '<li><a class="vcard" href="' + BASE + "/" + r.id + '">' +
@@ -510,7 +511,7 @@ table.vt { width: 100%; min-width: 1120px; border-collapse: separate; border-spa
         '<div class="actions"><button type="button" class="btn-secondary" data-clear>Шүүлтүүр цэвэрлэх</button></div></div>';
     } else if (kind === "noresults") {
       html = '<div class="state"><span class="state-ico"><svg class="ico" aria-hidden="true"><use href="#i-bug"/></svg></span>' +
-        (B.canManage
+        (B.canRegister
           ? "<h3>Одоогоор эмзэг байдал бүртгэгдээгүй</h3><p>Илрүүлсэн эмзэг байдлыг бүртгэж, хариуцагч томилон засварын явцыг эндээс хянана.</p>" +
             '<div class="actions"><button type="button" class="btn-primary" data-register><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>Эмзэг байдал бүртгэх</button></div>'
           : "<h3>Танд хамаарах эмзэг байдал алга</h3><p>Танд инженерээр томилогдсон эсвэл таны шийдвэр шаардсан бүртгэл энд харагдана.</p>") + "</div>";
@@ -626,7 +627,10 @@ table.vt { width: 100%; min-width: 1120px; border-collapse: separate; border-spa
       var id = mb.getAttribute("data-menu");
       rowMenu.querySelector('[data-row-act="view"]').href = BASE + "/" + id;
       var ed = rowMenu.querySelector('[data-row-act="edit"]');
-      ed.hidden = !B.canManage; ed.href = BASE + "/" + id + "?edit=1";
+      // Registration details: only the InfoSec user who created the record may edit (enforced on the server too).
+      // Engineers: the information they submitted (asset & responsibility + assessment), same menu entry.
+      var ownReg = B.canRegister && mb.hasAttribute("data-own"), ownEng = mb.hasAttribute("data-eng");
+      ed.hidden = !(ownReg || ownEng); ed.href = BASE + "/" + id + (ownReg ? "?edit=1" : "?edit=assessment");
       rowMenu.hidden = false;
       var rc = mb.getBoundingClientRect(), mw = rowMenu.offsetWidth, mh = rowMenu.offsetHeight;
       rowMenu.style.left = Math.max(8, rc.right - mw) + "px";

@@ -219,7 +219,7 @@
 
       <section class="card set-card" id="risk" role="tabpanel" hidden aria-labelledby="h-risk">
         <div class="sec-head">
-          <div><h2 id="h-risk">Эрсдэлийн матриц (MAS-14)</h2>
+          <div><h2 id="h-risk">Эрсдэлийн матриц</h2>
           <p>Нөлөөллийн 8 шалгуур (тус бүр 1–5), магадлал (1–5). Нөлөөлөл = шалгууруудын хамгийн өндөр утга; эрсдэл = нөлөөлөл × магадлал (5×5).</p></div>
         </div>
         <form id="risk-form" novalidate>
@@ -243,7 +243,8 @@
         <div class="sec-head">
           <div><h2 id="h-forms">Маягтын бүтэц</h2>
           <p>Эмзэг байдал бүртгэх (InfoSec), Хөрөнгө ба хариуцлага / Үнэлгээ (Инженер), Эрсдэлийн үнэлгээ (InfoSec) маягтын хэсэг (карт), талбар, дарааллыг удирдана.
-          <b>Системийн</b> талбарууд ажлын урсгалд ашиглагддаг тул нэр, тайлбар, байрлалыг нь өөрчилж, шаардлагагүй бол нууж болно — устгах боломжгүй. Нэмэлт талбарыг бүрэн удирдана; устгасан талбарын өмнө оруулсан утга бүртгэлд хадгалагдана.</p></div>
+          <b>Системийн</b> талбарын нэр, тайлбар, байрлалыг өөрчилж болно; ажлын урсгалд заавал шаардлагатайгаас бусдыг устгаж болно. Нэмэлт талбарыг бүрэн удирдана.
+          <b>Анхааруулга:</b> талбар устгавал бүрмөсөн устах бөгөөд бүх бүртгэл дэх утга нь (хавсралт файлын хувьд — файлууд) арилж, сэргээх боломжгүй.</p></div>
         </div>
         <div class="set-body">
           <div class="fd-tabs" role="tablist" aria-label="Маягт сонгох" id="fd-tabs"></div>
@@ -518,22 +519,55 @@
   var fdKey = "register", fdDraft = null, fdFlags = {};
   function fdRand(n) { var a = "abcdefghijklmnopqrstuvwxyz0123456789", o = ""; for (var i = 0; i < n; i++) o += a.charAt(Math.floor(Math.random() * a.length)); return o; }
   function fdClone(x) { return JSON.parse(JSON.stringify(x)); }
+  /* Deleted system fields are stored as hidden (the server keeps every built-in key) but never shown here:
+     fdPrep moves them out of the editable sections into form._deleted; fdStrip puts them back for saving. */
+  function fdPrep(form) {
+    var c = fdClone(form);
+    c._deleted = [];
+    c.sections.forEach(function (s) {
+      s.fields = s.fields.filter(function (f) {
+        if (f.builtin && f.hidden) { c._deleted.push({ sid: s.id, f: f }); return false; }
+        return true;
+      });
+    });
+    return c;
+  }
   /* Stored shape only (what the server keeps); flags such as core/lockReq always come from the server. */
   function fdStrip(form) {
-    return { sections: form.sections.map(function (s) {
-      return { id: s.id, title: s.title, desc: s.desc || "", fields: s.fields.map(function (f) {
-        var o = { key: f.key, label: f.label, required: !!f.required, hidden: !!f.hidden, hint: f.hint || "", ph: f.ph || "", full: !!f.full };
-        if (!f.builtin) { o.type = f.type; if (f.options) o.options = f.options; if (f.max) o.max = f.max; }
-        return o;
-      }) };
+    if (!form._deleted) form = fdPrep(form);
+    var ids = form.sections.map(function (s) { return s.id; });
+    function out(f, del) {
+      var o = { key: f.key, label: f.label, required: del ? false : !!f.required, hidden: !!del, hint: f.hint || "", ph: f.ph || "", full: !!f.full };
+      if (!f.builtin) { o.type = f.type; if (f.options) o.options = f.options; if (f.max) o.max = f.max; }
+      else if (f.type && f.baseType && f.type !== f.baseType) o.type = f.type;  // retyped plain-text built-in
+      return o;
+    }
+    return { sections: form.sections.map(function (s, i) {
+      var del = form._deleted.filter(function (d) { return d.sid === s.id || (i === 0 && ids.indexOf(d.sid) < 0); });
+      return { id: s.id, title: s.title, desc: s.desc || "", fields: s.fields.map(function (f) { return out(f, false); })
+        .concat(del.map(function (d) { return out(d.f, true); })) };
     }) };
+  }
+  /* Fields this draft deletes compared with what is saved: [{key, label, builtin}]. */
+  function fdPendingDeletes() {
+    var saved = fdPrep(S.forms[fdKey]), was = {}, now = {};
+    saved._deleted.forEach(function (d) { was[d.f.key] = 1; });
+    fdDraft.sections.forEach(function (s) { s.fields.forEach(function (f) { now[f.key] = 1; }); });
+    var out = fdDraft._deleted.filter(function (d) { return !was[d.f.key]; }).map(function (d) { return { key: d.f.key, label: d.f.label, builtin: true }; });
+    saved.sections.forEach(function (s) { s.fields.forEach(function (f) { if (!f.builtin && !now[f.key]) out.push({ key: f.key, label: f.label, builtin: false }); }); });
+    return out;
   }
   function fdIsDirty() { return !!fdDraft && JSON.stringify(fdStrip(fdDraft)) !== JSON.stringify(fdStrip(S.forms[fdKey])); }
   function fdTypeLabel(t) { var x = S.customTypes.filter(function (c) { return c.key === t; })[0]; return x ? x.label : t; }
   function fdAnnotate(form) {
     form.sections.forEach(function (s) { s.fields.forEach(function (f) {
       var b = fdFlags[f.key];
-      if (b) { f.builtin = true; f.core = b.core; f.lockReq = b.lockReq; f.block = b.block; f.type = b.type; f.typeLabel = b.typeLabel; }
+      if (b) {
+        f.builtin = true; f.core = b.core; f.lockReq = b.lockReq; f.block = b.block; f.retypable = b.retypable;
+        f.baseType = b.baseType; f.baseTypeLabel = b.baseTypeLabel;
+        f.type = (b.retypable && f.type) || b.baseType;
+        f.typeLabel = f.type === b.baseType ? b.baseTypeLabel : fdTypeLabel(f.type);
+      }
       else { f.builtin = false; f.core = f.lockReq = f.block = false; f.typeLabel = fdTypeLabel(f.type); }
     }); });
     return form;
@@ -541,7 +575,7 @@
   function renderForms(keepDraft) {
     fdFlags = {};
     S.forms[fdKey].sections.forEach(function (s) { s.fields.forEach(function (f) { if (f.builtin) fdFlags[f.key] = f; }); });
-    if (!keepDraft || !fdDraft) fdDraft = fdClone(S.forms[fdKey]);
+    if (!keepDraft || !fdDraft) fdDraft = fdPrep(S.forms[fdKey]);
     $("fd-tabs").innerHTML = FD_FORMS.map(function (x) {
       return '<button type="button" role="tab" data-form="' + x[0] + '" aria-selected="' + (x[0] === fdKey) + '">' + esc(x[1]) + "</button>";
     }).join("");
@@ -558,13 +592,11 @@
         var first = si === 0 && fi === 0, last = si === secs.length - 1 && fi === s.fields.length - 1;
         var meta = '<span>' + esc(f.typeLabel || "") + "</span>" +
           (f.builtin ? '<span class="fd-badge sys">Системийн</span>' : '<span class="fd-badge">Нэмэлт</span>') +
-          (f.required ? '<span class="fd-badge">Заавал</span>' : "") + (f.hidden ? '<span class="fd-badge hid">Нуусан</span>' : "") +
+          (f.required ? '<span class="fd-badge">Заавал</span>' : "") +
           (!f.full && !f.block ? '<span class="fd-badge">Хагас өргөн</span>' : "") +
           (f.options ? "<span>" + esc(f.options.join(" / ")) + "</span>" : "");
-        var vis = f.builtin
-          ? (f.core ? "" : fdBtn("toggle", (f.hidden ? "Харуулах: " : "Нуух: ") + f.label, f.hidden ? "Харуулах" : "Нуух"))
-          : fdBtn("delfield", "Устгах: " + f.label, "Устгах", false, "danger");
-        return '<li class="fd-field' + (f.hidden ? " is-hidden" : "") + '" data-s="' + si + '" data-f="' + fi + '"><div class="fd-f-main"><b>' + esc(f.label) + "</b>" +
+        var vis = f.core ? "" : fdBtn("delfield", "Устгах: " + f.label, "Устгах", false, "danger");
+        return '<li class="fd-field" data-s="' + si + '" data-f="' + fi + '"><div class="fd-f-main"><b>' + esc(f.label) + "</b>" +
           (f.required ? '<span class="req">*</span>' : "") + '<div class="fd-f-meta">' + meta + "</div></div>" +
           '<div class="fd-acts">' + fdBtn("fup", "Дээш зөөх: " + f.label, "↑", first) + fdBtn("fdown", "Доош зөөх: " + f.label, "↓", last) +
           fdBtn("editfield", "Засах: " + f.label, "Засах") + vis + "</div></li>";
@@ -643,10 +675,12 @@
     var isNew = fi == null;
     var f = isNew ? { key: "cf_" + fdRand(10), label: "", type: "text", required: false, hidden: false, hint: "", ph: "", full: false, builtin: false }
       : fdDraft.sections[si].fields[fi];
-    var typeSel = f.builtin
+    var types = f.builtin ? S.customTypes.filter(function (t) { return (S.builtinRetypes || []).indexOf(t.key) >= 0; }) : S.customTypes;
+    var typeSel = f.builtin && !f.retypable
       ? '<div class="field"><span class="label">Төрөл</span><span class="muted" style="padding-top:6px">' + esc(f.typeLabel || "") + " (системийн, өөрчлөх боломжгүй)</span></div>"
-      : '<div class="field"><label for="fdf-type">Төрөл<span class="req">*</span></label><select id="fdf-type">' + S.customTypes.map(function (t) {
-          return '<option value="' + t.key + '"' + (t.key === f.type ? " selected" : "") + ">" + esc(t.label) + "</option>"; }).join("") + "</select></div>";
+      : '<div class="field"><label for="fdf-type">Төрөл<span class="req">*</span></label><select id="fdf-type">' + types.map(function (t) {
+          return '<option value="' + t.key + '"' + (t.key === f.type ? " selected" : "") + ">" + esc(t.label) + "</option>"; }).join("") + "</select>" +
+          (f.builtin ? '<span class="hint">Системийн талбар: зөвхөн текст төрлүүдийн хооронд солино. Хуучин утгууд хэвээр үлдэнэ.</span>' : "") + "</div>";
     var secSel = '<div class="field"><label for="fdf-sec">Хэсэг</label><select id="fdf-sec">' + fdDraft.sections.map(function (s, i) {
       return '<option value="' + i + '"' + (i === si ? " selected" : "") + ">" + (i + 1) + ". " + esc(s.title) + "</option>"; }).join("") + "</select></div>";
     var body = fdIn("fdf-label", "Талбарын нэр", f.label, { req: true, max: 200 }) + typeSel + secSel +
@@ -656,8 +690,7 @@
       fdIn("fdf-ph", "Жишээ утга (placeholder)", f.ph, { max: 200 }) +
       fdIn("fdf-max", "Хамгийн их урт (тэмдэгт)", f.max || "", { type: "number", attr: ' min="1" max="10000" step="1"', hint: "Хоосон бол: текст 300, урт текст 5000." }) +
       fdChk("fdf-req", "Заавал бөглөх", f.required, f.lockReq, f.lockReq ? "Ажлын урсгалд шаардлагатай тул үргэлж заавал." : "Хадгалах (ноорог) үед шаардахгүй; илгээх / батлах үед шаардана.") +
-      fdChk("fdf-full", "Мөрийг бүтэн өргөнөөр эзлэх", f.full || f.block, f.block) +
-      (f.builtin && f.core ? "" : fdChk("fdf-hidden", f.builtin ? "Маягтаас нуух" : "Түр нуух (утгыг хадгална)", f.hidden, false));
+      fdChk("fdf-full", "Мөрийг бүтэн өргөнөөр эзлэх", f.full || f.block, f.block);
     var p = fdDialog(isNew ? "Талбар нэмэх" : "Талбар засах", body, function (form) {
       var e = {}, t = form.querySelector("#fdf-type");
       if (!form.querySelector("#fdf-label").value.trim()) e["fdf-label"] = "Нэр заавал.";
@@ -676,8 +709,6 @@
       form.querySelector('[data-wrap="fdf-options"]').hidden = type !== "select";
       form.querySelector('[data-wrap="fdf-ph"]').hidden = f.block || ["select", "yesno", "date"].indexOf(type) >= 0;
       form.querySelector('[data-wrap="fdf-max"]').hidden = f.builtin || ["text", "textarea"].indexOf(type) < 0;
-      var hid = form.querySelector("#fdf-hidden"), req = form.querySelector("#fdf-req");
-      if (hid && !f.lockReq) { req.disabled = hid.checked; if (hid.checked) req.checked = false; }
     };
     form._sync();
     p.then(function (form) {
@@ -693,11 +724,13 @@
         else delete f.options;
         if (f.type === "text" || f.type === "textarea") { var mx = parseInt(g("fdf-max"), 10); if (mx) f.max = mx; else delete f.max; }
         else delete f.max;
+      } else if (f.retypable) {
+        f.type = g("fdf-type") || f.baseType;
+        f.typeLabel = f.type === f.baseType ? f.baseTypeLabel : fdTypeLabel(f.type);
       }
       f.ph = form.querySelector('[data-wrap="fdf-ph"]').hidden ? "" : g("fdf-ph");
-      var hid = form.querySelector("#fdf-hidden");
-      f.hidden = hid ? hid.checked : false;
-      f.required = f.lockReq ? true : (!f.hidden && form.querySelector("#fdf-req").checked);
+      f.hidden = false;
+      f.required = f.lockReq ? true : form.querySelector("#fdf-req").checked;
       f.full = f.block ? true : form.querySelector("#fdf-full").checked;
       var target = parseInt(g("fdf-sec"), 10);
       if (isNew) fdDraft.sections[target].fields.push(f);
@@ -720,11 +753,17 @@
     else if (act === "editsec") fdEditSection(si);
     else if (act === "addfield") fdEditField(si, null);
     else if (act === "editfield") fdEditField(si, fi);
-    else if (act === "toggle") { var f = secs[si].fields[fi]; f.hidden = !f.hidden; if (f.hidden) f.required = false; fdRender(); }
     else if (act === "delfield") {
       var cf = secs[si].fields[fi];
-      VR.confirm({ title: "Талбар устгах уу?", body: "«" + cf.label + "» маягтаас хасагдана. Бүртгэлүүдэд өмнө оруулсан утга устахгүй. Хадгалах товч дарснаар хэрэгжинэ.", confirmLabel: "Устгах", danger: true })
-        .then(function (ok) { if (ok) { secs[si].fields.splice(fi, 1); fdRender(); } });
+      if (cf.core) return;
+      VR.confirm({ title: "«" + cf.label + "» талбарыг бүрмөсөн устгах уу?", body: fdDeleteNote(cf) +
+          " Энэ үйлдлийг буцаах, талбарыг сэргээх боломжгүй. «Хадгалах» дарснаар хэрэгжинэ.", confirmLabel: "Тийм, бүрмөсөн устгах", danger: true })
+        .then(function (ok) {
+          if (!ok) return;
+          secs[si].fields.splice(fi, 1);
+          if (cf.builtin) { cf.hidden = true; cf.required = false; fdDraft._deleted.push({ sid: secs[si].id, f: cf }); }
+          fdRender();
+        });
     } else if (act === "delsec") {
       var s = secs[si];
       if (secs.length === 1) { VR.toast("Маягтад дор хаяж нэг хэсэг байх ёстой.", "err"); return; }
@@ -739,13 +778,35 @@
   $("fd-reset").addEventListener("click", function () {
     var customs = 0; fdDraft.sections.forEach(function (s) { s.fields.forEach(function (f) { if (!f.builtin) customs++; }); });
     VR.confirm({ title: "Анхны бүтэц сэргээх үү?", body: "Хэсэг, системийн талбаруудын анхны нэр, дараалал сэргээгдэнэ" + (customs ? "; " + customs + " нэмэлт талбар маягтаас хасагдана (утга нь хадгалагдана)" : "") + ". «Хадгалах» дарснаар хэрэгжинэ.", confirmLabel: "Сэргээх" })
-      .then(function (ok) { if (!ok) return; fdDraft = fdAnnotate(fdClone(S.formsDefault[fdKey])); fdRender(); });
+      .then(function (ok) {
+        if (!ok) return;
+        var deleted = fdDraft._deleted, gone = {};
+        deleted.forEach(function (d) { gone[d.f.key] = 1; });
+        fdDraft = fdPrep(fdAnnotate(fdClone(S.formsDefault[fdKey])));
+        fdDraft.sections.forEach(function (s) { s.fields = s.fields.filter(function (f) { return !gone[f.key]; }); });
+        fdDraft._deleted = deleted;  // deleted fields stay deleted
+        fdRender();
+      });
   });
+  /* What deleting a field erases (shown in the confirmation). */
+  function fdDeleteNote(f) {
+    if (f.key === "evidence_files") return "Талбар маягтаас бүрмөсөн хасагдаж, бүх бүртгэлд хавсаргасан нотолгооны файлууд устна.";
+    if (f.key === "due_date" || f.key === "reported_date") return "Талбар маягтаас бүрмөсөн хасагдана. SLA хугацаа тооцоход ашиглагддаг тул хадгалагдсан огноо нь устахгүй.";
+    return "Талбар маягтаас бүрмөсөн хасагдаж, бүх бүртгэлд оруулсан утга нь устна.";
+  }
   $("fd-save").addEventListener("click", function () {
     var form = $("fd-form"), alertBox = $("fd-alert");
     alertBox.textContent = "";
     if (!fdIsDirty()) { VR.toast("Өөрчлөлт алга."); return; }
     VR.setErrors(form, {});
+    var dels = fdPendingDeletes();
+    var go = dels.length ? VR.confirm({ title: "Талбаруудыг бүрмөсөн устгах уу?",
+      body: "Дараах " + dels.length + " талбар болон бүх бүртгэл дэх утга нь бүрмөсөн устна: " +
+        dels.map(function (d) { return "«" + d.label + "»"; }).join(", ") + ". Буцаах боломжгүй.",
+      confirmLabel: "Устгаж хадгалах", danger: true }) : Promise.resolve(true);
+    go.then(function (ok) { if (ok) fdSave(form, alertBox); });
+  });
+  function fdSave(form, alertBox) {
     var btn = $("fd-save"); busy(btn, true);
     VR.api(API, { form: { section: "forms", form_key: fdKey, schema: JSON.stringify(fdStrip(fdDraft)) } }).then(function (r) {
       busy(btn, false);
@@ -754,7 +815,7 @@
       fdDraft = null;
       reload();
     });
-  });
+  }
   window.addEventListener("beforeunload", function (e) { if (fdIsDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
   // ---- SLA ----

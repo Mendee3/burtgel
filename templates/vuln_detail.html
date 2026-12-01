@@ -219,7 +219,7 @@
     { keys: ["avoid_close"], label: "Хянаж хаах", icon: "check", fn: openAvoidClose },
     { keys: ["temp_resume"], label: "Засвар руу шилжүүлэх", icon: "wrench", fn: function () { simple("temp_resume", "Засвар руу шилжүүлэх", "Patch гарсан эсвэл түр хамгаалалт хангалтгүй болсон тул засварын шатанд буцаана.", true); } },
     { keys: ["resubmit"], label: "Засаад дахин илгээх", icon: "flow", fn: function () { var to = rec.reviewer ? "хүлээн авагчид (" + rec.reviewer.name + ")" : "хүлээн авагчид"; simple("resubmit", "Дахин илгээх", "Засварласан бүртгэлийг " + to + " дахин хянуулна.", false); } },
-    { keys: ["return"], label: "Буцаах", icon: "back", fn: function () { simple("return", "InfoSec-д буцаах", "Мэдээлэл дутуу бол юуг засах шаардлагатайг бичнэ үү.", true); } },
+    { keys: ["return"], label: "Буцаах", icon: "back", fn: function () { simple("return", "Мэдээллийн аюулгүй байдал руу буцаах", "Мэдээлэл дутуу бол юуг засах шаардлагатайг бичнэ үү.", true); } },
     { keys: ["reassign"], label: "Өөр инженерт шилжүүлэх", icon: "user-plus", fn: openReassign, menu: true },
     { keys: ["hand_back"], label: "Хүлээн авагчид буцаах", icon: "back", fn: openHandBack, menu: true }
   ];
@@ -228,6 +228,7 @@
   function val(v) { return v ? esc(v) : nil(); }
   function mono(v) { return v ? '<span class="mono">' + esc(v) + "</span>" : nil(); }
   function kv(label, valueHtml, opts) {
+    if (label === null) return "";  // field deleted in Settings → Маягтын бүтэц (see L below)
     opts = opts || {};
     return '<div' + (opts.full ? ' class="full"' : "") + "><dt>" + esc(label) + "</dt><dd" + (opts.text ? ' class="text"' : "") + ">" + valueHtml + "</dd></div>";
   }
@@ -294,6 +295,7 @@
       '<div class="menu-wrap"><button type="button" class="icon-btn" id="act-more" aria-label="Бусад үйлдэл"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg></button>' +
       '<div class="menu" id="more-menu" role="menu" hidden>' +
       (p.edit ? '<button type="button" role="menuitem" data-act="edit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg>Бүртгэл засах</button>' : "") +
+      (p.editAssessment ? '<button type="button" role="menuitem" data-act="edit-assessment"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg>Мэдээлэл засах</button>' : "") +
       (p.upload ? '<button type="button" role="menuitem" data-act="upload"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>Нотлох баримт хавсаргах</button>' : "") +
       '<button type="button" role="menuitem" data-act="copy"><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg>Холбоос хуулах</button>' +
       (p.delete ? '<hr><button type="button" role="menuitem" class="danger" data-act="delete"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>Бүртгэл устгах</button>' : "") +
@@ -302,7 +304,8 @@
     var waiting = whoIsNext();
     var banner = waiting ? '<div class="next-box"><svg class="ico" aria-hidden="true"><use href="#i-flow"/></svg><span>' + waiting + "</span></div>" : "";
 
-    var L = VR.formLabel;
+    // Label of a form field, or null when the field was deleted (deleted system fields are stored as hidden) → row omitted.
+    var L = function (form, key, dflt) { return VR.formHidden(form, key) ? null : VR.formLabel(form, key, dflt); };
     var general = card("gen", "Ерөнхий мэдээлэл", '<dl class="kv">' +
       kv(L("register", "title", "Эмзэг байдлын нэр"), esc(rec.title), { full: true }) +
       kv(L("register", "cve_id", "CVE"), rec.cve ? '<a class="mono" href="https://nvd.nist.gov/vuln/detail/' + encodeURIComponent(rec.cve) + '" target="_blank" rel="noopener noreferrer">' + esc(rec.cve) + "</a>" : nil()) +
@@ -341,7 +344,6 @@
     var as = rec.assessment;
     var assess = (as.submittedAt || as.as_conclusion || STEP_OF[rec.status] >= 2) ? card("as", "Үнэлгээ (Инженер)", '<dl class="kv">' +
       kv("Шалгасан огноо", as.submittedAt ? mono(VR.fmtDateTime(as.submittedAt)) : nil("Илгээгээгүй")) +
-      kv("Ашиглагдсан шинж тэмдэг", as.as_exploited === "yes" ? '<b class="warn">Тийм — Зөрчлийн удирдлагын процесс</b>' + (as.as_incident_ref ? " · " + mono(as.as_incident_ref) : "") : (as.as_exploited ? esc(YN[as.as_exploited]) : nil())) +
       kv(L("engineer", "affected_asset", "Нөлөөлж болзошгүй хөрөнгө / Систем"), val(rec.affectedAsset || (rec.assetInfo ? rec.assetInfo.name : ""))) +
       kv(L("engineer", "owner_custodian", "Хөрөнгө эзэмшигч / Хариуцагч"), val(rec.ownerCustodian)) + kv(L("engineer", "as_version", "Одоогийн хувилбар"), val(as.as_version)) +
       kv(L("engineer", "as_internet_facing", "Интернэтэд нээлттэй эсэх"), as.as_internet_facing ? esc(YN[as.as_internet_facing]) : nil()) +
@@ -372,16 +374,8 @@
         kv("Үнэлсэн", rk.assessedBy ? esc(rk.assessedBy) + ' <span class="muted mono">' + esc(VR.fmtDateTime(rk.assessedAt)) + "</span>" : nil()) +
         textKv(L("risk", "ra_decision_note", "Шийдвэрийн үндэслэл"), rk.decisionNote) +
         VR.customKv("risk", rec.custom, kv) + "</dl>";
-      var ra = rec.riskAccept;
-      if (ra && (ra.until || ra.reason)) {
-        var expired = ra.until && ra.until < VR.todayIso && rec.status === "accepted";
-        riskInner += '<div class="ra-box' + (expired ? " expired" : "") + '"><b>' +
-          (rec.status === "pending_cto" ? "CTO-ийн зөвшөөрөл хүлээж байна" : (ra.approver ? "CTO зөвшөөрсөн: " + esc(ra.approver) : "Хүлээн зөвшөөрөх хүсэлт")) + "</b>" +
-          "Хугацаа: " + esc(ra.until || "—") + (ra.requestedBy ? " · Хүссэн: " + esc(ra.requestedBy) : "") + (ra.reason ? "<br>" + esc(ra.reason) : "") +
-          "<br><small>Хугацаа дуусахад эрсдэлийн үнэлгээнд автоматаар буцна.</small></div>";
-      }
     }
-    var risk = riskInner ? card("risk", "Эрсдэлийн үнэлгээ (InfoSec · MAS-14)", riskInner) : "";
+    var risk = riskInner ? card("risk", "Эрсдэлийн үнэлгээ", riskInner) : "";
 
     var rm = rec.remediation;
     var remed = (rm.plan || rm.tmControls || rm.avoidNote || STEP_OF[rec.status] >= 4 && ["not_affected", "transferred"].indexOf(rec.status) < 0 || rec.status === "avoidance") ?
@@ -427,7 +421,7 @@
     var who = {
       "new": rec.reviewer ? "Хүлээн авагч (" + rec.reviewer.name + ") хянаж, инженер томилно." : "Хүлээн авагч хянаж, инженер томилно.", returned: "InfoSec мэдээллийг засаж дахин илгээнэ.",
       assigned: "Томилогдсон инженер мэдээллийг бөглөж илгээнэ.", under_assessment: "Инженер хөрөнгө ба хариуцлагын мэдээлэл, үнэлгээг бөглөж илгээнэ.",
-      risk_assessment: rec.impactDecision.affected === "yes" ? "InfoSec MAS-14-ийн дагуу эрсдэлийг үнэлж шийдвэр гаргана."
+      risk_assessment: rec.impactDecision.affected === "yes" ? "InfoSec эрсдэлийг үнэлж шийдвэр гаргана."
         : "InfoSec хөрөнгөд нөлөөлсөн эсэхийг тодорхойлж, эрсдэлийг үнэлнэ.", pending_cto: "CTO эрсдэл хүлээн зөвшөөрөх эсэхийг шийднэ.",
       avoidance: rec.remediation.avoidConfirmedAt ? "InfoSec хянаж хаана." : "Инженер системийг зогсоож баталгаажуулна.",
       remediation: "Инженер засвар эсвэл түр хамгаалалт хэрэгжүүлнэ.", verification: "InfoSec дахин скан, хувилбар шалгаж баталгаажуулна.",
@@ -459,7 +453,7 @@
     avoid_confirmed: ["status", "check", "системийг зогсоосноо баталгаажуулав"], fix_submitted: ["status", "wrench", "засвар хийснээ мэдэгдэв"],
     temp_submitted: ["status", "wrench", "түр хамгаалалт хэрэгжүүлснээ мэдэгдэв"], cannot_remediate: ["danger", "alert", "засварлах боломжгүй гэж мэдэгдэв"],
     verify_failed: ["danger", "x", "засагдаагүй гэж буцаав"], verify_temp: ["status", "check", "түр хамгаалалтыг баталгаажуулав"],
-    closed: ["created", "check", "бүртгэлийг хаав"], incident_flagged: ["danger", "alert", "ашиглагдсан шинж тэмдэг илрүүлэв — Зөрчлийн удирдлага"],
+    closed: ["created", "check", "бүртгэлийг хаав"], incident_flagged: ["danger", "alert", "ашиглагдсан шинж тэмдэг илрүүлэв (хуучин бүртгэл)"],
     accept_expired: ["danger", "refresh", "эрсдэл хүлээн зөвшөөрсөн хугацаа дуусав"], temp_expired: ["danger", "refresh", "түр хамгаалалтын хугацаа дуусав"],
     risk_accepted: ["status", "check", "эрсдэлийг хүлээн зөвшөөрөв"],
     handed_back: ["danger", "back", "бүртгэлийг хүлээн авагчид буцаав"], reassigned: ["status", "user-plus", "бүртгэлийг өөр инженерт шилжүүлэв"]
@@ -520,6 +514,7 @@
     if (b) {
       var act = b.getAttribute("data-act");
       if (act === "edit") openEdit();
+      else if (act === "edit-assessment") openAssessment(true);
       else if (act === "upload") { var fi = document.getElementById("file-input"); if (fi) fi.click(); }
       else if (act === "copy") {
         var url = location.origin + BASE + "/" + rec.id;
@@ -611,8 +606,18 @@
       return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(v) ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") + "</select>";
     else input = '<input id="' + id + '" name="' + name + '" type="' + (opts.type || "text") + '" value="' + esc(v) + '"' + (opts.max ? ' maxlength="' + opts.max + '"' : "") +
       (opts.min ? ' min="' + opts.min + '"' : "") + (opts.maxDate ? ' max="' + opts.maxDate + '"' : "") + (opts.ph ? ' placeholder="' + esc(opts.ph) + '"' : "") + ">";
+    var lockedBy = opts.lockedBy === undefined ? LOCK(name) : opts.lockedBy;
+    if (lockedBy != null) {  // entered by someone else: read-only here, and refused by the server
+      input = input.replace(/^<(\w+)/, '<$1 disabled aria-readonly="true"');
+      opts.hint = "Энэ мэдээллийг " + (lockedBy || "өөр хэрэглэгч") + " оруулсан тул зөвхөн тэр засах боломжтой.";
+    }
     return '<div class="field' + (opts.full === false ? "" : " full") + '"' + (opts.attr || "") + '><label for="' + id + '">' + esc(label) + (opts.noReq ? "" : req) + "</label>" + input +
       (opts.hint ? '<span class="hint">' + esc(opts.hint) + "</span>" : "") + '<span class="err-msg" data-err="' + name + '"></span></div>';
+  }
+  /* Name of whoever entered this engineer value when it is not the current user (null → editable). */
+  function LOCK(name) {
+    var o = rec && rec.owners ? rec.owners[name] : null;
+    return o && o.id !== B.userId ? (o.name || "") : null;
   }
   function grid(html) { return '<div class="m-grid">' + html + "</div>"; }
   function formData(f, names) {
@@ -683,6 +688,7 @@
       else o.max = f.type === "number" ? 40 : (f.max || 300);
     }
     Object.keys(extra || {}).forEach(function (k) { o[k] = extra[k]; });
+    if (f.builtin) VR.retypeOpts(f, o);
     if (o.hint === "") delete o.hint;
     if (o.ph === "") delete o.ph;
     return fld(f.key, f.label, o);
@@ -711,7 +717,9 @@
     return { names: names, required: required };
   }
 
-  function openAssessment() {
+  /* Engineer form. editMode: the engineer corrects information already submitted (action edit_assessment). */
+  function openAssessment(editMode) {
+    editMode = editMode === true;
     var a = rec.assessment;
     var ENG = {
       affected_asset: { max: 300, value: rec.affectedAsset || (rec.assetInfo ? rec.assetInfo.name : "") },
@@ -724,8 +732,6 @@
       as_internet_facing: { type: "select", options: YN_OPTS, value: a.as_internet_facing },
       as_patch_available: { type: "select", options: YN_OPTS.concat([["unknown", "Тодорхойгүй"]]), value: a.as_patch_available },
       as_test_method: { type: "textarea", value: a.as_test_method },
-      as_exploited: { type: "select", options: YN_OPTS, value: a.as_exploited },
-      as_incident_ref: { value: a.as_incident_ref, max: 300, attr: ' data-show="exploited" hidden' },
       as_conclusion: { type: "textarea", value: a.as_conclusion }
     };
     var body = schemaBody("engineer", function (f) {
@@ -733,17 +739,14 @@
       return ENG[f.key] ? schemaFld(f, ENG[f.key]) : null;
     }, rec.custom);
     var buttons = [];
-    if (has("save_assessment")) buttons.push({ label: "Ноорог хадгалах", value: "save_assessment" });
-    if (has("submit_assessment")) buttons.push({ label: "Илгээх", value: "submit_assessment", primary: true });
-    var dlg = modal("Хөрөнгө ба хариуцлага, үнэлгээ (Инженер)", rec.ref + " · " + rec.title, body, buttons, true);
+    if (editMode) buttons.push({ label: "Хадгалах", value: "edit_assessment", primary: true });
+    if (!editMode && has("save_assessment")) buttons.push({ label: "Ноорог хадгалах", value: "save_assessment" });
+    if (!editMode && has("submit_assessment")) buttons.push({ label: "Илгээх", value: "submit_assessment", primary: true });
+    var dlg = modal(editMode ? "Мэдээлэл засах — хөрөнгө ба хариуцлага, үнэлгээ" : "Хөрөнгө ба хариуцлага, үнэлгээ (Инженер)",
+      rec.ref + " · " + rec.title, body, buttons, true);
     var form = dlg.querySelector("form");
-    function sync() {
-      var box = form.querySelector('[data-show="exploited"]'), ex = form.querySelector('[name="as_exploited"]');
-      if (box && ex) box.hidden = ex.value !== "yes";
-    }
-    form.addEventListener("change", sync); sync();
     var sn = schemaNames("engineer"), names = sn.names;
-    var required = sn.required.filter(function (n) { return n !== "as_incident_ref"; });
+    var required = sn.required;
     var evDef = VR.formField("engineer", "evidence_files");
     var evRequired = !!(evDef && !evDef.hidden && evDef.required);
     var evInput = form.querySelector("#mf-evidence_files"), evPreview = form.querySelector("[data-ev-new]");
@@ -765,7 +768,7 @@
     dlg.addEventListener("close", function () { evUrls.forEach(function (u) { URL.revokeObjectURL(u); }); });
     submitTo(dlg, ACTION_URL(), function (f, which) {
       var d = formData(f, names);
-      if (which === "submit_assessment") {
+      if (which === "submit_assessment" || which === "edit_assessment") {
         var e = {};
         required.forEach(function (n) { if (!d[n]) e[n] = "Заавал бөглөнө."; });
         if (evRequired && !evidenceFiles().length && !(evInput && evInput.files.length)) e.evidence_files = "Нотолгооны файлыг хавсаргана уу.";
@@ -854,7 +857,7 @@
           value: (rec.riskAccept && rec.riskAccept.until) || "", hint: f.hint || undefined, attr: ' data-show="accept" hidden' });
         return null;
       }, rec.custom) + "</div>";
-    var dlg = modal("Эрсдэлийн үнэлгээ (MAS-14)", rec.ref + " · " + rec.title, body,
+    var dlg = modal("Эрсдэлийн үнэлгээ", rec.ref + " · " + rec.title, body,
       [{ label: "Ноорог хадгалах", value: "draft" }, { label: "Шийдвэр батлах", value: "decide", primary: true }], true);
     var form = dlg.querySelector("form");
     function sync() {
@@ -1026,11 +1029,9 @@
     VR.options().then(function (O) {
       var engineers = O.engineers || [];
       var body =
-        '<div class="field"><span class="label">Мэдээллийн хөрөнгө / Систем</span><div>' + (rec.assetInfo ? esc(rec.assetInfo.name) + (rec.assetInfo.id ? ' <span class="muted">#' + rec.assetInfo.id + "</span>" : "") : nil("Холбоогүй")) + "</div></div>" +
         (engineers.length ? "" : '<div class="m-alert">Инженер эрхтэй хэрэглэгч алга. Админ (InfoSec) Тохиргоо → Эрх олгох хэсэгт инженер эрх олгоно.</div>') +
         '<div class="field"><label for="as-user">Хариуцах инженер<span class="req">*</span></label><div class="combo"><input id="as-user" type="text" placeholder="Инженерийн нэрээр хайх…"><input type="hidden" name="assignee_id"></div><span class="err-msg" data-err="assignee_id"></span></div>' +
-        '<div class="field"><label for="as-note">Тайлбар</label><textarea id="as-note" name="note" maxlength="5000" rows="3" placeholder="Инженерт өгөх заавар, анхаарах зүйл"></textarea></div>' +
-        '<p class="hint" style="margin:0">Томилогдсон инженерт и-мэйлээр мэдэгдэл очно.' + (rec.status === "new" ? " Төлөв «" + esc(VR.STATUS.assigned) + "» болно." : "") + "</p>";
+        '<div class="field"><label for="as-note">Тайлбар</label><textarea id="as-note" name="note" maxlength="5000" rows="3" placeholder="Инженерт өгөх заавар, анхаарах зүйл"></textarea></div>';
       var dlg = modal(rec.assignee ? "Инженер солих" : "Инженер томилох", rec.ref + " · " + rec.title, body, rec.assignee ? "Солих" : "Томилох");
       var form = dlg.querySelector("form");
       var combo = VR.combo(form.querySelector("#as-user"), form.querySelector('[name="assignee_id"]'),
@@ -1125,6 +1126,9 @@
     if (rec && rec.perms.edit && /[?&]edit=1(&|$)/.test(location.search)) {
       history.replaceState(null, "", location.pathname);
       openEdit();
+    } else if (rec && rec.perms.editAssessment && /[?&]edit=assessment(&|$)/.test(location.search)) {
+      history.replaceState(null, "", location.pathname);
+      openAssessment(true);
     }
   });
 })();

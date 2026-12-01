@@ -5505,8 +5505,6 @@ _VULN_EXTRA_COLUMNS = (
     ("as_business_impact", "TEXT NOT NULL DEFAULT ''"),
     ("as_conclusion", "TEXT NOT NULL DEFAULT ''"),
     ("as_affected", "TEXT NOT NULL DEFAULT ''"),
-    ("as_exploited", "TEXT NOT NULL DEFAULT ''"),
-    ("as_incident_ref", "TEXT NOT NULL DEFAULT ''"),
     ("as_submitted_at", "TEXT NOT NULL DEFAULT ''"),
     # Step 4 — InfoSec risk assessment (MAS-14)
     ("ra_threat", "TEXT NOT NULL DEFAULT ''"),
@@ -5596,6 +5594,36 @@ def _vuln_migrate_it_head_to_receiver(conn):
             set_setting(conn, VULN_PERMS_SETTING, json.dumps(stored))
 
 
+_VULN_RETIRED_FIELDS = ("as_exploited", "as_incident_ref")
+
+
+def _vuln_retire_incident_link(conn):
+    """The engineer's «exploitation signs» question, the Incident Register number and the urgent incident alert were
+    removed from VulnReg (2026-11-20). Erases what they left behind. Idempotent.
+
+    SQLite < 3.35 has no DROP COLUMN: there the two columns stay in the table but are emptied.
+    Labels for these fields are kept in VULN_FIELD_LABELS / the timeline only so old audit entries still read correctly.
+    """
+    cols = table_columns(conn, "vulnerabilities")
+    for col in _VULN_RETIRED_FIELDS:
+        if col in cols:
+            try:
+                conn.execute(f"ALTER TABLE vulnerabilities DROP COLUMN {col}")
+            except sqlite3.OperationalError:
+                conn.execute(f"UPDATE vulnerabilities SET {col} = '' WHERE {col} <> ''")
+    # vulnerability_activity is append-only (DB trigger): past «incident_flagged» / field-change entries stay as history.
+    raw = _vuln_forms_raw(conn)
+    changed = False
+    for form in raw.values():
+        for s in (form.get("sections") or []) if isinstance(form, dict) else []:
+            if isinstance(s, dict) and isinstance(s.get("fields"), list):
+                kept = [f for f in s["fields"] if not (isinstance(f, dict) and f.get("key") in _VULN_RETIRED_FIELDS)]
+                if len(kept) != len(s["fields"]):
+                    s["fields"], changed = kept, True
+    if changed:
+        set_setting(conn, VULN_FORMS_SETTING, json.dumps(raw, ensure_ascii=False))
+
+
 def ensure_vulnerabilities_table(conn):
     global _vuln_schema_ready
     if _vuln_schema_ready:
@@ -5614,6 +5642,7 @@ def ensure_vulnerabilities_table(conn):
     conn.executescript(_VULN_EXTRA_DDL)
     conn.executescript(_VULN_SETTINGS_DDL)
     _vuln_migrate_it_head_to_receiver(conn)
+    _vuln_retire_incident_link(conn)
     ensure_column(conn, "vulnerability_files", "category", "TEXT NOT NULL DEFAULT ''")
     for old, new in _VULN_LEGACY_STATUS.items():
         conn.execute("UPDATE vulnerabilities SET status = ? WHERE status = ?", (new, old))
@@ -5927,6 +5956,7 @@ VULN_FIELD_LABELS = {
     "as_test_method": "Шалгасан арга", "as_evidence": "Нотолгоо (халдлагын баталгаа)",
     "as_patch_available": "Patch гарсан эсэх", "as_business_impact": "Бизнесийн нөлөө",
     "as_conclusion": "Үнэлгээний дүгнэлт", "as_affected": "Хөрөнгөд нөлөөлсөн эсэх",
+    # Retired fields (see _vuln_retire_incident_link) — labels kept only for old audit entries.
     "as_exploited": "Ашиглагдсан шинж тэмдэг", "as_incident_ref": "Зөрчлийн дугаар",
     "ra_threat": "Аюул (Threat)", "ra_impacts": "Нөлөөллийн үнэлгээ (8 шалгуур)", "ra_likelihood": "Магадлал",
     "ra_level": "Эрсдэлийн түвшин", "ra_due": "Эрсдэлийн үнэлгээний хугацаа", "ra_decision": "Эрсдэлийн шийдвэр",
@@ -6064,6 +6094,69 @@ def vuln_can_edit_record(user, row):
     return bool(user) and "infosec" in _vroles(user) and row["created_by"] == user["id"]
 
 
+def vuln_can_register(user):
+    """«Эмзэг байдал бүртгэх»: InfoSec role only (own or active substitution) — no Superadmin or other-role pass."""
+    return bool(user) and "infosec" in _vroles(user)
+
+
+# Information the engineer enters (asset & responsibility, assessment, remediation / temporary mitigation, avoidance).
+# Each value belongs to the person who entered it: nobody else — not InfoSec, not the Recipient, not another
+# engineer after a handover — may change or clear it. Authorship comes from the append-only activity log.
+_VULN_ENGINEER_FIELDS = (
+    "affected_asset", "owner_custodian", "in_use", "env_present", "compromise_signs",  # = VULN_SECTION2_FIELDS
+    "as_scope", "as_system_owner", "as_version", "as_test_method", "as_evidence", "as_conclusion",
+    "as_internet_facing", "as_patch_available",
+    "rm_plan", "rm_actions", "rm_change_ref", "rm_target_date", "remediated_date", "remediation_notes",
+    "tm_controls", "tm_until", "avoid_note",
+)
+
+
+def _vuln_engineer_custom_keys(conn):
+    return [f["key"] for f in _vuln_form_fields(vuln_form_schema(conn, "engineer")) if not f["builtin"]]
+
+
+def _vuln_field_owners(conn, row, current):
+    """{field: user id} — who entered each non-empty value in `current` ({field: value}).
+
+    The author is whoever last filled the field from empty (clearing it ends their ownership). A value with no such
+    log entry (prefilled from the asset register at registration, or from before logging) has no author: None.
+    """
+    filled = [f for f, v in current.items() if v not in (None, "")]
+    if not filled:
+        return {}
+    owners = {}
+    for r in conn.execute(
+            "SELECT field, old_value, new_value, actor_user_id FROM vulnerability_activity WHERE vulnerability_id = ? "
+            f"AND action = 'updated' AND field IN ({','.join('?' * len(filled))}) ORDER BY id", [row["id"]] + filled):
+        if (r["new_value"] or "") == "":
+            owners.pop(r["field"], None)
+        elif (r["old_value"] or "") == "":
+            owners[r["field"]] = r["actor_user_id"]
+    return {f: owners.get(f) for f in filled}
+
+
+def _vuln_engineer_current(conn, row):
+    """Current engineer-entered values: built-in columns + the engineer form's custom fields."""
+    cur = {f: row[f] for f in _VULN_ENGINEER_FIELDS}
+    custom = vuln_custom_values(row)
+    cur.update({k: custom.get(k, "") for k in _vuln_engineer_custom_keys(conn)})
+    return cur
+
+
+def _vuln_ownership_errors(conn, user, row, new_values):
+    """{field: message} for every engineer-entered value in `new_values` that differs from what is stored and was
+    entered by someone other than `user`. Fields outside the engineer's information are ignored."""
+    cur = _vuln_engineer_current(conn, row)
+    changed = {f: cur[f] for f, v in new_values.items()
+               if f in cur and cur[f] not in (None, "") and str(v if v is not None else "") != str(cur[f])}
+    errors = {}
+    for f, owner in _vuln_field_owners(conn, row, changed).items():
+        if owner is not None and owner != user["id"]:
+            who = _vuln_user_label(_vuln_user_by_id(conn, owner)) or "өөр хэрэглэгч"
+            errors[f] = f"Энэ мэдээллийг {who} оруулсан тул зөвхөн тэр засах боломжтой."
+    return errors
+
+
 def vuln_is_cto(user):
     return vuln_has_role(user, "cto")
 
@@ -6194,6 +6287,8 @@ def _vuln_validate(conn, user, form, existing=None):
         if f["builtin"] and not f["block"] and f["required"] and not f["hidden"] and f["key"] in values:
             if values[f["key"]] in (None, "") and f["key"] not in errors:
                 errors[f["key"]] = "Заавал бөглөнө."
+    for k, msg in _vuln_builtin_type_errors(conn, "register", values, form).items():
+        errors.setdefault(k, msg)
     return values, errors
 
 
@@ -6531,6 +6626,7 @@ def _vuln_list_item(r, today, soon_days):
         "due": r["due_date"] or "",
         "deadline": _vuln_deadline(r["status"], r["due_date"], today, soon_days),
         "assignee": {"id": r["assignee_id"], "name": r["assignee_name"] or ""} if r["assignee_id"] else None,
+        "createdById": r["created_by"],
     }
 
 
@@ -6571,8 +6667,15 @@ def vuln_api_list(conn, user, query):
         f"{_VULN_SELECT_SQL} WHERE {where_sql} ORDER BY {_vuln_order_sql(query)} LIMIT ? OFFSET ?",
         all_args + [per, (page - 1) * per],
     ).fetchall()
+    items = [_vuln_list_item(r, today, soon_days) for r in rows]
+    # Row menu «Засах» for engineers: records whose submitted engineer information they entered (not yet closed).
+    if "engineer" in _vroles(user):
+        authored = _vuln_engineer_authored(conn, user, [r["id"] for r in rows
+                                                        if r["as_submitted_at"] and (r["status"] or "new") not in VULN_CLOSED_STATUSES])
+        for it in items:
+            it["canEditAssessment"] = it["id"] in authored
     return {
-        "rows": [_vuln_list_item(r, today, soon_days) for r in rows],
+        "rows": items,
         "total": total, "page": page, "pages": pages, "per": per,
         "kpis": vuln_kpis(conn, user, today, soon_days),
         "todoCount": vuln_todo_count(conn, user),
@@ -6709,6 +6812,8 @@ def vuln_available_actions(user, row):
                   or (vuln_can_manage(user) and key in ("save_assessment", "save_remediation", "temp_resume")))
         elif key == "return" and row["reviewer_id"]:
             ok = _vuln_is_reviewer(user, row)  # the responsible person acts as the Recipient for this record
+        elif key == "risk_assess":
+            ok = "infosec" in _vroles(user)  # InfoSec only — no Superadmin bypass for the risk assessment
         else:
             ok = vuln_has_role(user, actor)
         if key == "resubmit" and not vuln_can_edit_record(user, row):
@@ -6810,15 +6915,15 @@ def _vuln_section2_values(form, row):
 
 
 _VULN_ASSESS_TEXT = ("as_scope", "as_system_owner", "as_version", "as_test_method", "as_evidence",
-                     "as_conclusion", "as_incident_ref")
+                     "as_conclusion")
 _VULN_ASSESS_CHOICE = {"as_internet_facing": ("yes", "no"), "as_patch_available": ("yes", "no", "unknown"),
-                       "as_affected": ("yes", "no"), "as_exploited": ("yes", "no")}
+                       "as_affected": ("yes", "no")}
 
 
 def _vuln_assessment_values(form, row):
     values, errors = {}, {}
     for f in _VULN_ASSESS_TEXT:
-        values[f] = _vf(form, f, 300 if f == "as_incident_ref" else 10000) if f in form else (row[f] or "")
+        values[f] = _vf(form, f, 10000) if f in form else (row[f] or "")
     for f, choices in _VULN_ASSESS_CHOICE.items():
         if f == "as_affected":
             continue  # decided by InfoSec (in the risk assessment), not by the engineer
@@ -6828,22 +6933,6 @@ def _vuln_assessment_values(form, row):
             v = ""
         values[f] = v
     return values, errors
-
-
-def _vuln_flag_incident(conn, user, row, values):
-    """Signs of exploitation → the separate Incident Management process must be started."""
-    if values.get("as_exploited") != "yes" or row["as_exploited"] == "yes":
-        return None
-    note = "Эмзэг байдал ашиглагдсан шинж тэмдэг илэрсэн — Зөрчлийн удирдлагын процессыг эхлүүлэх шаардлагатай."
-    _vuln_log(conn, row["id"], user, "incident_flagged", "", "", values.get("as_incident_ref") or "", note)
-    users = list(_vuln_role_users(conn, "infosec")) + list(_vuln_role_users(conn, "receiver"))
-    if row["reviewer_id"]:
-        users.append(_vuln_user_by_id(conn, row["reviewer_id"]))  # acted as the Recipient for this record
-    lines = [f"{_vuln_user_label(user)} үнэлгээний явцад эмзэг байдал ашиглагдсан шинж тэмдэг (сэжигтэй лог, хандалт) илрүүллээ.",
-             "Зөрчлийн удирдлагын процессыг тусад нь эхлүүлнэ үү: " + APP_URL.rstrip("/") + "/incidents/", ""] + _vuln_record_lines(row)
-    if values.get("as_incident_ref"):
-        lines.append(f"Зөрчлийн дугаар: {values['as_incident_ref']}")
-    return lambda: _vuln_notify(users, f"[ЯАРАЛТАЙ] {_vuln_ref(row)} — ашиглагдсан шинж тэмдэг илэрлээ", lines, row["id"])
 
 
 def _vuln_risk_values(conn, form, row):
@@ -6877,8 +6966,97 @@ def _vuln_risk_values(conn, form, row):
     return values, errors, complete
 
 
+def _vuln_engineer_authored(conn, user, ids):
+    """Ids (of `ids`) of records whose engineer form (asset & responsibility + assessment) this user filled in or
+    submitted — read from the append-only activity log."""
+    if not user or not ids:
+        return set()
+    ids = list(ids)
+    fields = list(VULN_SECTION2_FIELDS) + list(_VULN_ASSESS_TEXT) + ["as_internet_facing", "as_patch_available"] \
+        + _vuln_engineer_custom_keys(conn)
+    return {r[0] for r in conn.execute(
+        f"""SELECT DISTINCT vulnerability_id FROM vulnerability_activity
+            WHERE actor_user_id = ? AND vulnerability_id IN ({','.join('?' * len(ids))})
+            AND (action = 'assessment_submitted' OR (action = 'updated' AND field IN ({','.join('?' * len(fields))})))""",
+        [user["id"]] + ids + fields)}
+
+
+def vuln_can_edit_assessment(conn, user, row):
+    """«Засах» for an engineer after submitting: the engineer who entered the asset & responsibility / assessment
+    information may correct it at any later stage until the record is closed. Status never changes; values entered by
+    someone else stay locked (_vuln_ownership_errors)."""
+    if not user or "engineer" not in _vroles(user) or not row["as_submitted_at"]:
+        return False
+    if (row["status"] or "new") in VULN_CLOSED_STATUSES:
+        return False
+    return row["id"] in _vuln_engineer_authored(conn, user, [row["id"]])
+
+
+def _vuln_assessment_required_errors(conn, row, values):
+    """Required-field check of the engineer form (flags managed in Settings → Маягтын бүтэц) + evidence."""
+    errors = {}
+    eng = vuln_form_schema(conn, "engineer")
+    for fd in _vuln_form_fields(eng):
+        f = fd["key"]
+        if fd["builtin"] and not fd["block"] and fd["required"] and not fd["hidden"] and f in values and not values[f]:
+            errors[f] = "Заавал бөглөнө."
+    has_evidence = conn.execute(
+        "SELECT 1 FROM vulnerability_files WHERE vulnerability_id = ? AND category = 'as_evidence' AND deleted_at = ''",
+        (row["id"],)).fetchone()
+    if vuln_form_required(eng, "evidence_files") and not has_evidence:
+        errors["evidence_files"] = "Нотолгооны файлыг хавсаргана уу."
+    return errors
+
+
+def _vuln_edit_assessment(conn, user, row, form):
+    """Engineer corrects the information they submitted earlier (no status change, no notification)."""
+    if not vuln_can_edit_assessment(conn, user, row):
+        return 403, {"error": "Энэ мэдээллийг засах эрх танд алга."}
+    values, errors = _vuln_assessment_values(form, row)
+    sec2, sec2_errors = _vuln_section2_values(form, row)
+    values.update(sec2)
+    errors.update(sec2_errors)
+    errors.update(_vuln_builtin_type_errors(conn, "engineer", values, form))
+    custom, cerrors = _vuln_custom_parse(conn, "engineer", form, row, True)
+    errors.update(cerrors)
+    values["vuln_custom"] = json.dumps(custom, ensure_ascii=False)
+    owned = _vuln_ownership_errors(conn, user, row, dict(values, **custom))
+    if owned:
+        return 403, {"error": "Өөр хүний оруулсан мэдээллийг засах боломжгүй.", "fields": owned}
+    for f, msg in _vuln_assessment_required_errors(conn, row, values).items():
+        errors.setdefault(f, msg)
+    if errors:
+        return _vuln_fail(errors)
+    changed = _vuln_apply(conn, user, row, values, audit_label="Хөрөнгө ба хариуцлага, үнэлгээг засварлав")
+    conn.commit()
+    if not changed:
+        return 200, {"id": row["id"], "message": "Өөрчлөлт алга."}
+    # InfoSec relies on the submitted information (impact decision, risk assessment): tell them what changed.
+    short = lambda v: (v[:200] + "…") if len(v) > 200 else (v or "—")
+    diff = []
+    for f, new in changed.items():
+        if f == "vuln_custom":
+            labels = vuln_custom_labels(conn)
+            old_c, new_c = vuln_custom_values(row), json.loads(new or "{}")
+            diff += [f"• {labels.get(k, k)}: {short(str(old_c.get(k, '')))} → {short(str(new_c.get(k, '')))}"
+                     for k in sorted(set(old_c) | set(new_c)) if str(old_c.get(k, "")) != str(new_c.get(k, ""))]
+        elif f not in _VULN_SILENT_FIELDS:
+            diff.append(f"• {VULN_FIELD_LABELS.get(f, f)}: {short(_vuln_display(conn, f, row[f]))} → {short(_vuln_display(conn, f, new))}")
+    lines = [f"{_vuln_user_label(user)} илгээсэн хөрөнгө ба хариуцлагын мэдээлэл, үнэлгээгээ засварлалаа "
+             f"(төлөв: {VULN_STATUS_LABELS.get(row['status'], row['status'])}).", "", "Өөрчлөгдсөн мэдээлэл:"] + diff \
+        + [""] + _vuln_record_lines(_vuln_reload(conn, row))
+    try:
+        _vuln_notify(_vuln_role_users(conn, "infosec"), f"[Эмзэг байдал] {_vuln_ref(row)} — инженер үнэлгээгээ засварлалаа",
+                     lines, row["id"])
+    except Exception:  # a failed e-mail must never undo the committed change
+        traceback.print_exc()
+    return 200, {"id": row["id"], "message": "Өөрчлөлт хадгалагдлаа. InfoSec-д мэдэгдэл илгээлээ."}
+
+
 def vuln_api_action(conn, user, row, form):
     action = _vf(form, "action", 40)
+    if action == "edit_assessment":
+        return _vuln_edit_assessment(conn, user, row, form)
     if action not in VULN_ACTIONS:
         return 400, {"error": "Үйлдэл буруу байна."}
     status = row["status"] or "new"
@@ -6968,10 +7146,14 @@ def vuln_api_action(conn, user, row, form):
         sec2, sec2_errors = _vuln_section2_values(form, row)
         values.update(sec2)
         errors.update(sec2_errors)
+        errors.update(_vuln_builtin_type_errors(conn, "engineer", values, form))
         submitting = action == "submit_assessment"
         custom, cerrors = _vuln_custom_parse(conn, "engineer", form, row, submitting)
         errors.update(cerrors)
         values["vuln_custom"] = json.dumps(custom, ensure_ascii=False)
+        owned = _vuln_ownership_errors(conn, user, row, dict(values, **custom))
+        if owned:
+            return 403, {"error": "Өөр хүний оруулсан мэдээллийг засах боломжгүй.", "fields": owned}
         if submitting:
             eng = vuln_form_schema(conn, "engineer")  # required flags are managed by InfoSec in Settings → Маягт
             for fd in _vuln_form_fields(eng):
@@ -6986,9 +7168,6 @@ def vuln_api_action(conn, user, row, form):
                 errors["evidence_files"] = "Нотолгооны файлыг хавсаргана уу."
         if errors:
             return _vuln_fail(errors)
-        notify = _vuln_flag_incident(conn, user, row, values)
-        if notify:
-            after.append(notify)
         if action == "save_assessment":
             if (row["status"] or "") == "assigned":
                 values["status"] = "under_assessment"  # first draft saved: work has started
@@ -7019,6 +7198,7 @@ def vuln_api_action(conn, user, row, form):
 
     elif action == "risk_assess":
         values, errors, complete = _vuln_risk_values(conn, form, row)
+        errors.update(_vuln_builtin_type_errors(conn, "risk", values, form))
         affected_extra = {}
         if (row["as_affected"] or "") != "yes":
             affected = _vf(form, "as_affected", 20)
@@ -7123,6 +7303,9 @@ def vuln_api_action(conn, user, row, form):
         text = _vf(form, "avoid_note", 5000)
         if not text:
             return _vuln_fail({"avoid_note": "Зогсоосон систем / үйлчилгээ, хийсэн ажлыг бичнэ үү."})
+        owned = _vuln_ownership_errors(conn, user, row, {"avoid_note": text})
+        if owned:
+            return 403, {"error": "Өөр хүний оруулсан мэдээллийг засах боломжгүй.", "fields": owned}
         _vuln_apply(conn, user, row, {"avoid_note": text, "avoid_confirmed_at": ts}, text, event, audit_label=label)
         infosec = _vuln_role_users(conn, "infosec")
         after.append(lambda: _vuln_notify(infosec, f"[Эмзэг байдал] {_vuln_ref(row)} систем зогсоосон — хянах", [
@@ -7166,6 +7349,9 @@ def vuln_api_action(conn, user, row, form):
             values.update(rm_fix_type="temp", status="verification")
         if errors:
             return _vuln_fail(errors)
+        owned = _vuln_ownership_errors(conn, user, row, values)
+        if owned:
+            return 403, {"error": "Өөр хүний оруулсан мэдээллийг засах боломжгүй.", "fields": owned}
         if action == "save_remediation":
             _vuln_apply(conn, user, row, values, audit_label="Засварын төлөвлөгөө хадгалав")
             msg = "Засварын төлөвлөгөө хадгалагдлаа."
@@ -7288,6 +7474,9 @@ def _vuln_can_upload(user, row):
 
 
 def _vuln_can_delete_file(user, row, file_row):
+    if (file_row["category"] or "") == "as_evidence":
+        # Assessment evidence is part of the engineer's information: only the engineer who uploaded it (while assigned).
+        return _vuln_is_assignee(user, row) and file_row["uploaded_by"] == user["id"]
     if vuln_can_manage(user):
         return True
     return _vuln_is_assignee(user, row) and file_row["uploaded_by"] == user["id"]
@@ -7377,6 +7566,7 @@ def vuln_api_detail(conn, user, row):
                             [row["group_id"] or row["id"], row["id"]] + scope_args)]
     item["perms"] = {
         "edit": vuln_can_edit_record(user, row),
+        "editAssessment": vuln_can_edit_assessment(conn, user, row),
         "upload": _vuln_can_upload(user, row),
         "delete": vuln_can_delete(user),
         "actions": vuln_available_actions(user, row),
@@ -7385,6 +7575,10 @@ def vuln_api_detail(conn, user, row):
         "isAssignee": _vuln_is_assignee(user, row),
     }
     item["actionLabels"] = {k: v[2] for k, v in VULN_ACTIONS.items()}
+    # Who entered each engineer value — the forms lock values entered by someone else (enforced again on save).
+    owner_ids = {f: o for f, o in _vuln_field_owners(conn, row, _vuln_engineer_current(conn, row)).items() if o}
+    names = {uid: _vuln_user_label(_vuln_user_by_id(conn, uid)) for uid in set(owner_ids.values())}
+    item["owners"] = {f: {"id": o, "name": names.get(o) or ""} for f, o in owner_ids.items()}
     return item
 
 
@@ -7408,7 +7602,7 @@ def _vuln_display(conn, field, value):
         return VULN_ENV_PRESENT_LABELS.get(value, value)
     if field == "compromise_signs":
         return VULN_COMPROMISE_LABELS.get(value, value)
-    if field in ("as_internet_facing", "as_patch_available", "as_affected", "as_exploited", "in_use"):
+    if field in ("as_internet_facing", "as_patch_available", "as_affected", "in_use"):
         return VULN_YN_LABELS.get(value, value)
     if field == "ra_decision":
         return VULN_DECISION_LABELS.get(value, value)
@@ -7443,8 +7637,8 @@ def vuln_api_create(conn, user, form):
     (status stays New). For these records the responsible person has exactly the Recipient's duties: review, return,
     assign the engineer. Everything after that is the unchanged workflow.
     """
-    if not vuln_can_manage(user):
-        return 403, {"error": "Эрх хүрэлцэхгүй байна."}
+    if not vuln_can_register(user):
+        return 403, {"error": "Эмзэг байдлыг зөвхөн InfoSec бүртгэнэ."}
     values, errors = _vuln_validate(conn, user, form)
     raw_reviewer = (form.get("reviewer_id") or "").strip()
     reviewer = conn.execute("SELECT * FROM users WHERE id = ? AND is_active = 1 AND " + _VULN_HAS_ROLE_SQL.format(col="vuln_role"),
@@ -7531,6 +7725,8 @@ def vuln_api_update(conn, user, row, form):
         errors.update(cerrors)
         if errors:
             return 422, {"error": "Талбаруудыг шалгана уу.", "fields": errors}
+        for key in VULN_SECTION2_FIELDS:
+            values[key] = row[key]  # the engineer's information is never changed through the registration edit
         for field in _VULN_MANAGER_FIELDS:
             if not _vuln_same(row[field], values[field]):
                 changes[field] = values[field]
@@ -7556,6 +7752,9 @@ def vuln_api_update(conn, user, row, form):
             changes["remediated_date"] = rem_date
     if errors:
         return 422, {"error": "Талбаруудыг шалгана уу.", "fields": errors}
+    owned = _vuln_ownership_errors(conn, user, row, changes)
+    if owned:
+        return 403, {"error": "Өөр хүний оруулсан мэдээллийг засах боломжгүй.", "fields": owned}
     if not changes:
         return 200, {"id": row["id"], "message": "Өөрчлөлт алга."}
 
@@ -7782,9 +7981,11 @@ def vuln_json(start_response, status_code, payload):
 
 # ── VulnReg form designer: InfoSec-managed structure of the registration / engineer / risk forms ─────────
 # Schema = app_settings[vuln_forms] (JSON). Each form → ordered sections (cards) → ordered fields.
-# Built-in fields map to vulnerabilities columns and drive the workflow: they can be renamed, re-hinted, moved and
-# (unless core) hidden or made optional, but never deleted or retyped. Custom fields (key cf_*) are fully managed by
-# InfoSec; their values live in vulnerabilities.vuln_custom (JSON {key: value}) and survive field deletion.
+# Built-in fields map to vulnerabilities columns and drive the workflow: they can be renamed, re-hinted, moved, made
+# optional and (unless core) permanently deleted. Only plain-text built-ins (_vuln_builtin_retypable) may be retyped,
+# and only to the text-like types in VULN_BUILTIN_RETYPES; dates, choices and system blocks keep their type. A deleted built-in stays in the stored schema as
+# hidden=True (never shown, never restorable). Custom fields (key cf_*) are fully managed by InfoSec; their values live
+# in vulnerabilities.vuln_custom (JSON {key: value}). Deleting any field erases its values (_vuln_erase_field_values).
 VULN_FORMS_SETTING = "vuln_forms"
 VULN_FORM_KEYS = ("register", "engineer", "risk")
 VULN_FORM_TITLES = {"register": "Эмзэг байдал бүртгэх (InfoSec)", "engineer": "Хөрөнгө ба хариуцлага, үнэлгээ (Инженер)",
@@ -7845,10 +8046,7 @@ VULN_FORM_BUILTINS = {
             _vb("as_test_method", "Шалгасан арга", "textarea", req=True, ph="Скан, хувилбар шалгах, PoC…"),
             _vb("evidence_files", "Нотолгоо (халдлагын баталгаа)", "files", req=True, block=True,
                 hint="Зураг, Excel, Word, PDF, TXT · олон файл сонгож болно · нэг файл 20 МБ хүртэл"),
-            _vb("as_exploited", "Ашиглагдсан шинж тэмдэг илэрсэн үү? (сэжигтэй лог, хандалт)", "select", core=True, lock_req=True),
-            _vb("as_incident_ref", "Зөрчлийн бүртгэлийн дугаар", "text", core=True,
-                hint="Тийм бол InfoSec, хүлээн авагчид яаралтай мэдэгдэл очих бөгөөд Зөрчлийн удирдлагын процессыг тусад нь эхлүүлнэ (/incidents/)."),
-            _vb("as_conclusion", "Үнэлгээний дүгнэлт", "textarea", core=True, lock_req=True),
+            _vb("as_conclusion", "Үнэлгээний дүгнэлт", "textarea", req=True),
         ]),
     ],
     "risk": [
@@ -7867,6 +8065,45 @@ _VULN_BUILTIN_TYPE_LABELS = {"text": "Текст", "textarea": "Урт текс�
                              "select": "Сонголт", "cvss": "CVSS + түвшин + SLA", "files": "Файл хавсралт",
                              "impacts": "8 шалгуурын үнэлгээ", "likelihood": "Магадлал + эрсдэлийн түвшин",
                              "decision": "Шийдвэрийн сонголт"}
+
+
+# Types a plain-text built-in may be switched to (values stay in the same TEXT column).
+VULN_BUILTIN_RETYPES = ("text", "textarea", "url", "email", "number")
+_VULN_BUILTIN_NO_RETYPE = {"cve_id"}  # has its own format (CVE-YYYY-NNNN)
+
+
+def _vuln_builtin_retypable(b):
+    return b["type"] in ("text", "textarea") and not b["block"] and b["key"] not in _VULN_BUILTIN_NO_RETYPE
+
+
+def _vuln_builtin_type_errors(conn, form_key, values, form):
+    """Format errors for posted built-in values whose type was changed in the form designer; normalizes numbers."""
+    errors = {}
+    builtins = _vuln_builtin_index(form_key)
+    for f in _vuln_form_fields(vuln_form_schema(conn, form_key)):
+        b = builtins.get(f["key"])
+        key = f["key"]
+        if not b or f["type"] == b["type"] or f["hidden"] or key not in form or key not in values:
+            continue
+        v = str(values[key] or "").strip()
+        if not v:
+            continue
+        typ = f["type"]
+        if typ == "number":
+            try:
+                num = Decimal(v.replace(",", "."))
+                if not num.is_finite() or len(v) > 40:
+                    raise ValueError
+                values[key] = format(num.normalize(), "f")
+            except (ArithmeticError, ValueError):
+                errors[key] = "Тоо оруулна уу."
+        elif typ == "url":
+            p = urlparse(v)
+            if p.scheme not in ("http", "https") or not p.netloc or len(v) > 2000:
+                errors[key] = "http:// эсвэл https://-ээр эхэлсэн холбоос оруулна уу."
+        elif typ == "email" and (not _VULN_EMAIL_RE.match(v) or len(v) > 254):
+            errors[key] = "И-мэйл хаяг буруу байна."
+    return errors
 
 
 def _vuln_builtin_index(form_key):
@@ -7909,6 +8146,8 @@ def _vuln_form_parse(form_key, data, taken_custom_keys=()):
             if not isinstance(f, dict):
                 return None, "Талбарын бүтэц буруу."
             key = str(f.get("key") or "")
+            if key in _VULN_RETIRED_FIELDS:
+                continue  # removed built-in (see _vuln_retire_incident_link): drop it, keep the rest of the layout
             if key in seen:
                 return None, f"Талбар давхардсан: {key}"
             seen.add(key)
@@ -7920,6 +8159,11 @@ def _vuln_form_parse(form_key, data, taken_custom_keys=()):
                    "full": bool(f.get("full"))}
             if key in builtins:
                 b = builtins[key]
+                typ = str(f.get("type") or b["type"])
+                if typ != b["type"]:
+                    if not _vuln_builtin_retypable(b) or typ not in VULN_BUILTIN_RETYPES:
+                        return None, f"«{label}» талбарын төрлийг ийм болгох боломжгүй."
+                    out["type"] = typ
                 if b["core"]:
                     out["hidden"] = False
                 if b["lockReq"]:
@@ -7956,8 +8200,7 @@ def _vuln_form_parse(form_key, data, taken_custom_keys=()):
                     out["max"] = mx if 1 <= mx <= cap else (5000 if typ == "textarea" else 300)
                 if typ in ("select", "yesno", "date"):
                     out["ph"] = ""
-                if out["hidden"]:
-                    out["required"] = False
+                out["hidden"] = False  # custom fields are deleted (removed), never hidden
             else:
                 return None, f"Үл мэдэгдэх талбар: {key}"
             fields.append(out)
@@ -8012,8 +8255,12 @@ def vuln_form_schema(conn, form_key, raw=None):
             b = builtins.get(f["key"])
             f["builtin"] = bool(b)
             if b:
-                f.update(type=b["type"], core=b["core"], lockReq=b["lockReq"], block=b["block"],
-                         typeLabel=_VULN_BUILTIN_TYPE_LABELS.get(b["type"], b["type"]))
+                typ = f.get("type") or b["type"]
+                f.update(type=typ, baseType=b["type"], core=b["core"], lockReq=b["lockReq"], block=b["block"],
+                         retypable=_vuln_builtin_retypable(b),
+                         baseTypeLabel=_VULN_BUILTIN_TYPE_LABELS.get(b["type"], b["type"]),
+                         typeLabel=VULN_CUSTOM_TYPES.get(typ) if typ != b["type"]
+                         else _VULN_BUILTIN_TYPE_LABELS.get(b["type"], b["type"]))
             else:
                 f.update(core=False, lockReq=False, block=False, typeLabel=VULN_CUSTOM_TYPES[f["type"]])
     form["title"] = VULN_FORM_TITLES[form_key]
@@ -8129,6 +8376,8 @@ def _vuln_form_summary(form):
             t = f["label"] + ("*" if f["required"] else "")
             if f["hidden"]:
                 t += " (нуусан)"
+            if not f["key"].startswith("cf_") and f.get("type"):
+                t += f" [{VULN_CUSTOM_TYPES.get(f['type'], f['type'])}]"
             if f["key"].startswith("cf_"):
                 t += f" [{VULN_CUSTOM_TYPES.get(f.get('type'), '')}" + (": " + " / ".join(f.get("options", [])) if f.get("options") else "") + "]"
             names.append(t)
@@ -8151,14 +8400,70 @@ def vuln_forms_save(conn, user, form, reason):
     if err:
         return 422, {"error": err}
     old = _vuln_form_stored(conn, form_key, raw)
+    # Deletion is permanent: a built-in deleted earlier (stored as hidden) can never come back, e.g. via «reset».
+    old_fields = {f["key"]: f for f in _vuln_form_fields(old)}
+    builtins = _vuln_builtin_index(form_key)
+    for f in _vuln_form_fields(new):
+        if f["key"] in builtins and old_fields.get(f["key"], {}).get("hidden"):
+            f["hidden"], f["required"] = True, False
     if old == new:
         return 200, {"message": "Өөрчлөлт алга."}
+    deleted_builtin = [f["key"] for f in _vuln_form_fields(new)
+                       if f["key"] in builtins and f["hidden"] and not old_fields.get(f["key"], {}).get("hidden")]
+    new_keys = {f["key"] for f in _vuln_form_fields(new)}
+    deleted_custom = [k for k in old_fields if k not in builtins and k not in new_keys]
     raw[form_key] = new
     set_setting(conn, VULN_FORMS_SETTING, json.dumps(raw, ensure_ascii=False))
     _vuln_config_log(conn, user, f"{VULN_FORMS_SETTING}:{form_key}", f"Маягтын бүтэц — {VULN_FORM_TITLES[form_key]}",
                      _vuln_form_summary(old), _vuln_form_summary(new), reason)
+    erased = _vuln_erase_field_values(conn, deleted_builtin, deleted_custom)
+    if deleted_builtin or deleted_custom:
+        labels = [old_fields[k]["label"] for k in deleted_builtin + deleted_custom]
+        _vuln_config_log(conn, user, f"{VULN_FORMS_SETTING}:{form_key}:deleted",
+                         f"Талбар бүрмөсөн устгав — {VULN_FORM_TITLES[form_key]}", ", ".join(labels),
+                         f"{erased} бүртгэлийн утга устгагдсан", reason)
     conn.commit()
-    return 200, {"message": f"«{VULN_FORM_TITLES[form_key]}» маягтын бүтэц хадгалагдлаа."}
+    msg = f"«{VULN_FORM_TITLES[form_key]}» маягтын бүтэц хадгалагдлаа."
+    if deleted_builtin or deleted_custom:
+        msg += f" Устгасан талбарын утга {erased} бүртгэлээс арилгагдлаа."
+    return 200, {"message": msg}
+
+
+# SLA dates drive deadlines, overdue alerts and the dashboard; deleting their fields only removes them from the
+# form — the stored dates are kept (the deadline keeps being computed from the SLA policy).
+_VULN_KEEP_VALUES_ON_DELETE = ("due_date", "reported_date")
+
+
+def _vuln_erase_field_values(conn, builtin_keys, custom_keys):
+    """Permanently erase stored values of deleted form fields on every record. Returns how many records changed.
+
+    Built-ins: column emptied; «evidence_files» → engineer evidence files soft-deleted (the app's file-delete rule).
+    Custom fields: key removed from vulnerabilities.vuln_custom. The append-only activity log is not touched.
+    """
+    touched = set()
+    cols = table_columns(conn, "vulnerabilities")
+    for key in builtin_keys:
+        if key in _VULN_KEEP_VALUES_ON_DELETE:
+            continue
+        if key == "evidence_files":
+            rows = conn.execute("SELECT DISTINCT vulnerability_id FROM vulnerability_files "
+                                "WHERE category = 'as_evidence' AND deleted_at = ''").fetchall()
+            conn.execute("UPDATE vulnerability_files SET deleted_at = ? WHERE category = 'as_evidence' AND deleted_at = ''",
+                         (now_utc().isoformat(),))
+            touched.update(r[0] for r in rows)
+        elif key in cols:
+            touched.update(r[0] for r in conn.execute(f"SELECT id FROM vulnerabilities WHERE {key} <> ''"))
+            conn.execute(f"UPDATE vulnerabilities SET {key} = '' WHERE {key} <> ''")
+    if custom_keys:
+        for row in conn.execute("SELECT id, vuln_custom FROM vulnerabilities WHERE vuln_custom NOT IN ('', '{}')").fetchall():
+            data = vuln_custom_values(row)
+            if any(k in data for k in custom_keys):
+                for k in custom_keys:
+                    data.pop(k, None)
+                conn.execute("UPDATE vulnerabilities SET vuln_custom = ? WHERE id = ?",
+                             (json.dumps(data, ensure_ascii=False), row["id"]))
+                touched.add(row["id"])
+    return len(touched)
 
 
 # ── VulnReg settings (Phase 1: SLA policy, deadline warning, change history) ──────────────
@@ -8263,6 +8568,7 @@ def vuln_api_settings(conn, user):
         "forms": vuln_forms_all(conn),
         "formsDefault": {k: _vuln_form_default(k) for k in VULN_FORM_KEYS},
         "customTypes": [{"key": k, "label": v} for k, v in VULN_CUSTOM_TYPES.items()],
+        "builtinRetypes": list(VULN_BUILTIN_RETYPES),
         "history": _vuln_settings_history(conn),
         "selfId": user["id"],
     }
@@ -8585,7 +8891,8 @@ def _vulnreg_page(conn, user, template, active, boot):
         page = page.replace(key, html.escape(value, quote=True))
     page = page.replace("{{SIDEBAR}}", _vulnreg_sidebar(conn, user, active))
     boot = dict(boot, csrf=_csrf_token(), userId=user["id"], role=role,
-                canManage=vuln_can_manage(user), canDelete=vuln_can_delete(user), canExport=vuln_perm(user, "export"),
+                canManage=vuln_can_manage(user), canRegister=vuln_can_register(user),
+                canDelete=vuln_can_delete(user), canExport=vuln_perm(user, "export"),
                 isItHead=vuln_can_assign(user) or vuln_is_any_reviewer(user), isCto=vuln_is_cto(user), isAdmin=vuln_is_admin(user),
                 vulnRoles=sorted(user["_vroles"]), sla=vuln_sla(conn), todoCount=vuln_todo_count(conn, user),
                 forms=vuln_forms_all(conn))
@@ -8620,6 +8927,9 @@ def vulnerability_dashboard_page(conn, user, notice="", error=""):
     ):
         page = page.replace(key, html.escape(value, quote=True))
     page = page.replace("{{SIDEBAR}}", _vulnreg_sidebar(conn, user, "dashboard"))
+    page = page.replace("{{REGISTER_BUTTON}}", (  # InfoSec only
+        '<a class="btn-primary" href="/registry/vulnerabilities?new=1"><svg class="ico" aria-hidden="true">'
+        '<use href="#i-plus"/></svg>Эмзэг байдал бүртгэх</a>') if vuln_can_register(user) else "")
     # Inserted last so record text is never re-scanned for placeholders.
     return page.replace("{{VULN_ROWS_JSON}}", _script_json(list_vulnerabilities(conn, user)))
 

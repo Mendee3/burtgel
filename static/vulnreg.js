@@ -433,6 +433,19 @@
     VR.form(key).sections.forEach(function (s) { s.fields.forEach(function (f) { out.push(f); }); });
     return out;
   };
+  /* Built-in plain-text field whose type InfoSec changed in the form designer: switch the input kind, keep the
+     column's length cap (o.max). Returns o. */
+  VR.retypeOpts = function (f, o) {
+    if (!f || !f.builtin || !f.baseType || !f.type || f.type === f.baseType) return o;
+    var cap = o.max;
+    delete o.rows; delete o.options;
+    if (f.type === "textarea") { o.type = "textarea"; o.max = cap || 5000; }
+    else if (f.type === "url") { o.type = "url"; o.max = Math.min(cap || 2000, 2000); }
+    else if (f.type === "email") { o.type = "email"; o.max = Math.min(cap || 254, 254); }
+    else if (f.type === "number") { o.type = "text"; o.extra = (o.extra || "") + ' inputmode="decimal"'; o.max = Math.min(cap || 40, 40); }
+    else { delete o.type; o.max = cap || 300; }
+    return o;
+  };
   VR.formField = function (key, name) { return VR.formFields(key).filter(function (f) { return f.key === name; })[0] || null; };
   /* Label of a built-in field as configured by InfoSec (falls back to the given default). */
   VR.formLabel = function (key, name, dflt) { var f = VR.formField(key, name); return f ? f.label : dflt; };
@@ -502,7 +515,7 @@
         var o = { name: f.key, label: f.label, req: f.required, full: !!f.full, hint: f.hint, ph: f.ph };
         var x = REG_EXTRA[f.key] || {};
         Object.keys(x).forEach(function (k) { o[k] = x[k]; });
-        return fieldHtml(o);
+        return fieldHtml(VR.retypeOpts(f, o));
       }).join("");
       if (s.desc) inner = '<div class="m-alert info full">' + esc(s.desc) + "</div>" + inner;
       return section(i + 1, s.title, inner);
