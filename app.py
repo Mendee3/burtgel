@@ -63,6 +63,8 @@ AZURE_CLIENT_SECRET = os.environ.get("AZURE_CLIENT_SECRET", "")
 AZURE_REDIRECT_URI = os.environ.get("AZURE_REDIRECT_URI", "")
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "")
 SMTP_HOST = os.environ.get("SMTP_HOST", "")
+# Kill switch for workflow notification mails (VulnReg etc.); invitations and password-reset codes still go out.
+NOTIFY_DISABLED = os.environ.get("BURTGEL_NOTIFY_DISABLED", "").strip().lower() in ("1", "true", "yes", "on")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
@@ -6302,7 +6304,11 @@ def _vuln_log(conn, vuln_id, user, action, field="", old="", new="", note=""):
 
 
 def _vuln_notify(users, subject, lines, vuln_id):
-    """E-mail each user (skips users without an address; no-op when SMTP is not configured)."""
+    """E-mail each user (skips users without an address; no-op when SMTP is not configured or
+    BURTGEL_NOTIFY_DISABLED is set — then only a log line is written)."""
+    if NOTIFY_DISABLED:
+        print(f"[notify disabled] skipped: {subject}", flush=True)
+        return
     link = APP_URL.rstrip("/") + (f"/registry/vulnerabilities/{vuln_id}" if vuln_id else "/registry/vulnerabilities")
     body = "\n".join(lines + ["", f"Дэлгэрэнгүй: {link}"])
     sent = set()
