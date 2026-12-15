@@ -523,8 +523,8 @@
   }
 
   /* «Хүлээн авагч сонгох» window shown when a new registration is submitted: picks the person who reviews the record
-     and assigns the engineer (acts as the Recipient for it).
-     Resolves to the chosen user id, or "" if cancelled. */
+     and assigns the engineer (acts as the Recipient for it). Optional: «Сонгохгүй бүртгэх» sends it to the shared
+     Recipient queue instead. Resolves to the chosen user id, "" for no choice, or null if cancelled. */
   VR.pickResponsible = function (people, title) {
     return new Promise(function (resolve) {
       var dlg = document.createElement("dialog");
@@ -536,17 +536,20 @@
         '<button type="button" class="icon-btn" data-close aria-label="Хаах"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>' +
         '<div class="m-body">' +
         (people.length ? "" : '<div class="m-alert">«Хүлээн авагч» эрхтэй идэвхтэй хэрэглэгч алга. Хэрэглэгчид хуудаснаас эрх олгоно уу.</div>') +
-        '<div class="field"><label for="rp-user">Эмзэг байдлын бүртгэл хүлээн авагч<span class="req">*</span></label>' +
+        '<div class="field"><label for="rp-user">Эмзэг байдлын бүртгэл хүлээн авагч</label>' +
         '<div class="combo"><input id="rp-user" type="text" placeholder="Ажилтны нэрээр хайх…"><input type="hidden" name="rp_assignee"></div>' +
         '<span class="err-msg" data-err="rp_assignee"></span></div>' +
         '<p class="hint" style="margin:0">Бүртгэл сонгосон хүлээн авагчид очно. Тэр хянаж, мэдээлэл дутуу бол буцааж, ' +
-        "засварлах инженерийг томилно. Сонгосон хүнд и-мэйлээр мэдэгдэл очно.</p></div>" +
+        "засварлах инженерийг томилно. Сонгосон хүнд и-мэйлээр мэдэгдэл очно. Сонгохгүй бол бүртгэл «Хүлээн авагч» " +
+        "эрхтэй бүх хэрэглэгчийн дараалалд очиж, тэдэнд мэдэгдэл очно.</p></div>" +
         '<div class="m-foot"><button type="button" class="btn-secondary" data-close>Буцах</button>' +
+        '<button type="button" class="btn-secondary" data-skip>Сонгохгүй бүртгэх</button>' +
         '<button type="submit" class="btn-primary">Бүртгэх</button></div></form>';
       var form = dlg.querySelector("form"), hidden = form.querySelector('[name="rp_assignee"]');
       VR.combo(form.querySelector("#rp-user"), hidden,
         people.map(function (u) { return { id: u.id, label: u.name, sub: u.dept }; }));
-      var result = "";
+      var result = null;
+      form.querySelector("[data-skip]").addEventListener("click", function () { result = ""; dlg.close(); });
       form.addEventListener("submit", function (ev) {
         ev.preventDefault();
         if (!hidden.value) { VR.setErrors(form, { rp_assignee: "Жагсаалтаас сонгоно уу." }); return; }
@@ -673,10 +676,10 @@
           });
         }
         if (editing) { send(); return; }
-        // New registration: the registrant chooses the responsible person, who acts as the Recipient for this record
-        // (reviews it and assigns the engineer) — instead of the record going to the Recipient role automatically.
+        // New registration: the registrant may choose the responsible person, who acts as the Recipient for this record
+        // (reviews it and assigns the engineer); with no choice the record goes to the Recipient role's shared queue.
         VR.pickResponsible(O.people || [], data.title || "").then(function (id) {
-          if (!id) return;
+          if (id === null) return;  // cancelled; "" = register without a responsible person
           data.reviewer_id = id;
           send();
         });

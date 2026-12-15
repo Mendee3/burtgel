@@ -7632,10 +7632,11 @@ def _vuln_same(a, b):
 def vuln_api_create(conn, user, form):
     """Step 1 (InfoSec): register a vulnerability with its CVSS and every potentially affected asset.
 
-    One finding is created per asset (same registration group). The registrant picks the responsible person in the
-    «Хүлээн авагч сонгох» window (active users with the «Хүлээн авагч» role); every finding goes to that person instead of the Recipient
+    One finding is created per asset (same registration group). The registrant may pick the responsible person in the
+    «Хүлээн авагч сонгох» window (active users with the «Хүлээн авагч» role); every finding then goes to that person instead of the Recipient
     (status stays New). For these records the responsible person has exactly the Recipient's duties: review, return,
-    assign the engineer. Everything after that is the unchanged workflow.
+    assign the engineer. The choice is optional: without one the findings go to the shared Recipient queue, where any
+    «Хүлээн авагч» (or their substitute) reviews them and assigns the engineer. Everything after that is the unchanged workflow.
     """
     if not vuln_can_register(user):
         return 403, {"error": "Эмзэг байдлыг зөвхөн InfoSec бүртгэнэ."}
@@ -7643,7 +7644,7 @@ def vuln_api_create(conn, user, form):
     raw_reviewer = (form.get("reviewer_id") or "").strip()
     reviewer = conn.execute("SELECT * FROM users WHERE id = ? AND is_active = 1 AND " + _VULN_HAS_ROLE_SQL.format(col="vuln_role"),
                             (int(raw_reviewer), "receiver")).fetchone() if raw_reviewer.isdigit() else None
-    if not reviewer:
+    if raw_reviewer and not reviewer:  # optional, but if given it must be an active «Хүлээн авагч»
         errors["reviewer_id"] = "«Хүлээн авагч» эрхтэй хэрэглэгчийг сонгоно уу."
     custom, cerrors = _vuln_custom_parse(conn, "register", form, None, True)
     errors.update(cerrors)
@@ -7673,15 +7674,16 @@ def vuln_api_create(conn, user, form):
         ids.append(_vuln_insert(conn, user, dict(values, asset_id=aid, department_id=a["department_id"],
                                                  owner_custodian=f"{o} / {c}" if o and c and o != c else (o or c)),
                                 group_id=vuln_id))
-    name = _vuln_user_label(reviewer)
-    for i in ids:
-        conn.execute("UPDATE vulnerabilities SET reviewer_id = ? WHERE id = ?", (reviewer["id"], i))
-        _vuln_log(conn, i, user, "updated", "reviewer_id", "", name)
+    if reviewer:
+        name = _vuln_user_label(reviewer)
+        for i in ids:
+            conn.execute("UPDATE vulnerabilities SET reviewer_id = ? WHERE id = ?", (reviewer["id"], i))
+            _vuln_log(conn, i, user, "updated", "reviewer_id", "", name)
     conn.commit()
-    _vuln_notify_reviewer(conn, user, reviewer, ids)
+    _vuln_notify_reviewer(conn, user, reviewer, ids)  # no reviewer → every «Хүлээн авагч» is notified
     n = f" ({len(ids)} хөрөнгө)" if len(ids) > 1 else ""
-    return 200, {"id": vuln_id, "ids": ids,
-                 "message": f"Эмзэг байдал бүртгэгдэж{n}, хариуцагч {name}-д мэдэгдэл илгээлээ."}
+    to = f"хариуцагч {name}-д" if reviewer else "хүлээн авагчдад"
+    return 200, {"id": vuln_id, "ids": ids, "message": f"Эмзэг байдал бүртгэгдэж{n}, {to} мэдэгдэл илгээлээ."}
 
 
 def _vuln_reviewer_and_subs(conn, reviewer):
@@ -7700,7 +7702,8 @@ def _vuln_notify_reviewer(conn, actor, reviewer, ids, resubmitted=False):
     """Mail the responsible person (and anyone substituting for them today) that records await review."""
     rows = [conn.execute(f"{_VULN_SELECT_SQL} WHERE v.id = ?", (i,)).fetchone() for i in ids]
     row = rows[0]
-    what = "засварлаж дахин илгээлээ" if resubmitted else "бүртгэж, таныг хариуцагчаар сонголоо"
+    what = ("засварлаж дахин илгээлээ" if resubmitted else
+            "бүртгэж, таныг хариуцагчаар сонголоо" if reviewer else "бүртгэлээ (хүлээн авагч сонгоогүй)")
     lines = [
         f"{_vuln_user_label(actor)} эмзэг байдал {what}.",
         "Хянаж, нөлөөлөх хөрөнгө бүрт засварлах инженер томилно уу (мэдээлэл дутуу бол буцаана).", "",
